@@ -865,7 +865,8 @@ static void SetLights(GLuint prog, const Lights *l) {
 
 // Soft contact shadow on the ground under each standing character (the game's own shadow is
 // mostly hidden under the character's feet).
-// Each falls a little away from the sun, or from the nearest point light within its reach.
+// Each falls a little away from the sun, or from the nearest point light within its reach,
+// and stretches that way.
 static void SetBlobShadows(GLuint prog, const Rect *rects, int n, const Lights *lights) {
   float blobs[kMaxBlobs * 4];
   int nb = 0;
@@ -882,8 +883,9 @@ static void SetBlobShadows(GLuint prog, const Rect *rects, int n, const Lights *
       if (s > 0 && d > 1)
         ox = ox * (1 - s) + dx / d * 6 * s, oz = oz * (1 - s) + dz / d * 6 * s;
     }
+    // Shift and stretch along the same direction, so the shadow reaches away from the light.
     b[0] += ox * Lift(), b[1] += oz * Lift();
-    b[2] = w * 0.45f, b[3] = w * 0.2f;
+    b[2] = w * 0.45f + fabsf(ox) * Lift(), b[3] = w * 0.2f + fabsf(oz) * Lift();
   }
   glUniform1i(glGetUniformLocation(prog, "uNumBlobs"), nb);
   glUniform1f(glGetUniformLocation(prog, "uBlobStrength"), 0.4f * Lift());
