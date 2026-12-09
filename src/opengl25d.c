@@ -162,7 +162,7 @@ static int LabelRegions(int gw, int gh) {
 enum { kCacheTiles = 1024, kVotes = 4 };
 static int16 g_level_cache[kCacheTiles * kCacheTiles];
 static int g_cache_key = -1;
-static int16 g_region_group[kGridMax], g_group_lowest[kGridMax];
+static int16 g_region_group[kGridMax], g_group_base[kGridMax];
 static int16 g_vote_d[kGridMax][kVotes], g_vote_n[kGridMax][kVotes];
 
 static int16 *CachedLevel(int tx, int ty) {
@@ -170,14 +170,16 @@ static int16 *CachedLevel(int tx, int ty) {
 }
 
 // Breadth-first over the level edges gives each connected group its relative levels. The group
-// is then placed where most of its tiles were seen before, or with its lowest region at 0.
+// is then placed where most of its tiles were seen before. A group never seen has its largest
+// region (usually the main floor) placed at the camera's level, level with the ground Link is on.
+// (Clamped so the levels can't creep towards the int16 limit over a long session.)
 static void SolveLevels(int regions, int nedges, int tx0, int ty0, int gw, int gh) {
   for (int r = 0; r < regions; r++)
     g_region_level[r] = INT16_MIN;
   for (int root = 0; root < regions; root++) {
     if (g_region_level[root] != INT16_MIN)
       continue;
-    int head = 0, tail = 0, lowest = 0;
+    int head = 0, tail = 0, largest = root;
     g_region_level[root] = 0;
     g_stack[tail++] = (int16)root;
     while (head < tail) {
@@ -190,11 +192,11 @@ static void SolveLevels(int regions, int nedges, int tx0, int ty0, int gw, int g
           continue;
         int d = e->sum / e->n;
         g_region_level[other] = (int16)(g_region_level[r] + (e->a == r ? -d : d));
-        lowest = IntMin(lowest, g_region_level[other]);
+        if (g_region_size[other] > g_region_size[largest]) largest = other;
         g_stack[tail++] = (int16)other;
       }
     }
-    g_group_lowest[root] = (int16)lowest;
+    g_group_base[root] = g_region_level[largest];
     memset(g_vote_n[root], 0, sizeof(g_vote_n[root]));
   }
   for (int y = 0; y < gh; y++) {
@@ -213,7 +215,7 @@ static void SolveLevels(int regions, int nedges, int tx0, int ty0, int gw, int g
     int g = g_region_group[r], best = 0;
     for (int k = 1; k < kVotes; k++)
       if (g_vote_n[g][k] > g_vote_n[g][best]) best = k;
-    g_region_level[r] += (int16)(g_vote_n[g][best] ? g_vote_d[g][best] : -g_group_lowest[g]);
+    g_region_level[r] += (int16)(g_vote_n[g][best] ? g_vote_d[g][best] : lroundf(fminf(fmaxf(g_cam_level, -8192), 8192)) - g_group_base[g]);
   }
 }
 
