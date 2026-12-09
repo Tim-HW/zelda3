@@ -836,15 +836,24 @@ static void SetLights(GLuint prog, const Lights *l) {
 
 // Soft contact shadow on the ground under each standing character (the game's own shadow is
 // mostly hidden under the character's feet).
-static void SetBlobShadows(GLuint prog, const Rect *rects, int n) {
+// Each falls a little away from the sun, or from the nearest point light within its reach.
+static void SetBlobShadows(GLuint prog, const Rect *rects, int n, const Lights *lights) {
   float blobs[kMaxBlobs * 4];
   int nb = 0;
   for (int i = 0; i < n && nb < kMaxBlobs; i++) {
     const Rect *r = &rects[i];
-    float w = (float)(r->x1 - r->x0), ground, shift;
+    float w = fminf((float)(r->x1 - r->x0), 48), ground, shift;  // merged groups and bosses: capped
     GroundAt((r->x0 + r->x1) / 2, r->y1 - 1, &ground, &shift);
     float *b = &blobs[nb++ * 4];
     b[0] = (r->x0 + r->x1) * 0.5f - g_w * 0.5f, b[1] = r->y1 - 2 - g_h * 0.5f + shift;
+    float ox = 1.7f, oz = -2.5f;  // away from the sun (the terrain shader's light comes from -x, +z)
+    for (int k = 0; k < lights->n; k++) {
+      const float *lp = &lights->pos[k * 4];
+      float dx = b[0] - lp[0], dz = b[1] - lp[2], d = sqrtf(dx * dx + dz * dz), s = 1 - d / lp[3];
+      if (s > 0 && d > 1)
+        ox = ox * (1 - s) + dx / d * 6 * s, oz = oz * (1 - s) + dz / d * 6 * s;
+    }
+    b[0] += ox * Lift(), b[1] += oz * Lift();
     b[2] = w * 0.45f, b[3] = w * 0.2f;
   }
   glUniform1i(glGetUniformLocation(prog, "uNumBlobs"), nb);
@@ -963,7 +972,7 @@ static void EndDraw() {
     SetLights(g_prog_terrain, &lights);
     Rect rects[kMaxQuads];
     int nrects = CollectSpriteRects(rects);
-    SetBlobShadows(g_prog_terrain, rects, nrects);
+    SetBlobShadows(g_prog_terrain, rects, nrects, &lights);
     glBindVertexArray(g_mesh_vao);
     glDrawElements(GL_TRIANGLES, g_mesh_count, GL_UNSIGNED_INT, 0);
     DrawSprites(&cam, &lights, rects, nrects);
