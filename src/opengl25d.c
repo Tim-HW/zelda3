@@ -47,6 +47,9 @@ static uint8 g_obj_tags[512];
 static struct RendererFuncs g_flat;
 static SDL_Window *g_window;
 static bool g_enabled = true, g_use_3d;
+// 0 = flat, 1 = 2.5D. Eases between them: tilt and heights grow from the flat view.
+static float g_mix;
+static float Lift() { return g_mix * g_mix * (3 - 2 * g_mix); }
 static uint8 *g_pixels, *g_bg_only, *g_layer;
 static int16 *g_height;  // per tile: height at top/bottom edge, shift at top/bottom edge
 static int g_w, g_h, g_alloc_w, g_alloc_h, g_tw, g_th;  // g_tw/g_th: height grid incl. margin
@@ -310,9 +313,11 @@ static void BuildHeightMap() {
     for (int i = 0; i < g_tw; i++) {
       int gi = j * gw + i;
       int16 *o = &g_height[gi * 4];
-      o[0] = g_grid_top[gi], o[1] = g_grid_bot[gi];
-      o[2] = g_grid_shift[gi] == INT16_MIN ? o[0] : g_grid_shift[gi];
-      o[3] = g_grid_shift[gi] == INT16_MIN ? o[1] : g_grid_shift_bot[gi];
+      int16 st = g_grid_shift[gi] == INT16_MIN ? g_grid_top[gi] : g_grid_shift[gi];
+      int16 sb = g_grid_shift[gi] == INT16_MIN ? g_grid_bot[gi] : g_grid_shift_bot[gi];
+      float lift = Lift();
+      o[0] = (int16)lroundf(g_grid_top[gi] * lift), o[1] = (int16)lroundf(g_grid_bot[gi] * lift);
+      o[2] = (int16)lroundf(st * lift), o[3] = (int16)lroundf(sb * lift);
     }
   }
 }
@@ -336,13 +341,13 @@ static const float kBackground[3] = { 0.04f, 0.04f, 0.07f };
 
 static void SetupCamera(Camera *cam, float aspect) {
   const float f = 15.0f * 3.14159265f / 180.0f;  // half vertical fov
-  float t = g_tilt, H = (float)g_h;
+  float t = g_tilt * Lift(), H = (float)g_h;
   // Pick distance and target so the top and bottom screen edges hit the map edges exactly.
   float d = H / (cosf(t) * (tanf(t + f) - tanf(t - f)));
   float c = H * 0.5f - d * (sinf(t) - cosf(t) * tanf(t - f));
   float dir[3] = { 0, cosf(t), sinf(t) };  // from target to eye
   for (int i = 0; i < 3; i++) cam->eye[i] = (i == 2 ? c : 0) + d * dir[i];
-  cam->eye[1] += g_cam_level, cam->eye[2] += g_cam_level;  // a level L is at height L, shifted L
+  cam->eye[1] += g_cam_level * Lift(), cam->eye[2] += g_cam_level * Lift();  // a level L is at height L, shifted L
   cam->up[0] = 0, cam->up[1] = sinf(t), cam->up[2] = -cosf(t);
   cam->near_z = d * 0.25f, cam->far_z = d * 3.0f;
   // view = rows (right, up, back) with back = dir
@@ -503,7 +508,8 @@ static const char kPostFs[] = CODE(
   uniform sampler2D uScene, uDepth;
   uniform sampler2D uFlat, uColor;  // flat frame now; game frame of the scene (may be older)
   uniform usampler2D uLayer;
-  uniform float uNear, uFar, uFocus, uSharp, uFocusRange, uBlurMax, uMix;
+  uniform float uNear, uFar, uFocus, uSharp, uFocusRange, uBlurMax;
+  uniform float uEffects, uMix;  // post effects 0-1; 0 = the flat frame, 1 = the scene
   out vec4 FragColor;
   float Linear(vec2 uv) {
     float z = texture(uDepth, uv).r * 2.0 - 1.0;
@@ -513,7 +519,7 @@ static const char kPostFs[] = CODE(
     vec2 uv = vec2(vUv.x, 1.0 - vUv.y);  // FBO is bottom-up
     vec2 texel = 1.0 / vec2(textureSize(uScene, 0));
     float radius = uBlurMax * clamp((abs(Linear(uv) - uFocus) - uSharp) / uFocusRange, 0.0, 1.0);
-    vec3 col = texture(uScene, uv).rgb, glow = vec3(0.0);
+    vec3 raw = texture(uScene, uv).rgb, col = raw, glow = vec3(0.0);
     for (int i = 0; i < 12; i++) {
       float a = float(i) * 2.39996;
       vec2 o = vec2(cos(a), sin(a)) * sqrt(float(i + 1) / 12.0);
@@ -524,10 +530,11 @@ static const char kPostFs[] = CODE(
     col = pow(col, vec3(0.95)) * vec3(1.05, 1.0, 0.93);
     vec2 v = vUv - 0.5;
     col *= 1.0 - 0.6 * dot(v, v);
+    col = mix(raw, clamp(col, 0.0, 1.0), smoothstep(0.0, 1.0, uEffects));
     // HUD and text (BG3) stay flat and unblurred.
     if (texelFetch(uLayer, ivec2(vUv * vec2(textureSize(uLayer, 0))), 0).r == HUD_LAYER)
       col = texture(uColor, vUv).rgb;
-    col = mix(texture(uFlat, vUv).rgb, clamp(col, 0.0, 1.0), smoothstep(0.0, 1.0, uMix));
+    col = mix(texture(uFlat, vUv).rgb, col, smoothstep(0.0, 1.0, uMix));
     FragColor = vec4(col, 1.0);
   }
 );
@@ -636,7 +643,8 @@ static void BeginDraw(int width, int height, uint8 **pixels, int *pitch) {
   g_w = width, g_h = height;
   Ppu *ppu = g_zenv.ppu;
   uint8 module = main_module_index;
-  g_use_3d = g_enabled && (module == 7 || module == 9) && ppu->mode == 1 && !ppu->forcedBlank &&
+  // Turned off with the toggle key, keep drawing 2.5D while it eases back to flat.
+  g_use_3d = (g_enabled || g_mix > 0) && (module == 7 || module == 9) && ppu->mode == 1 && !ppu->forcedBlank &&
              (ppu->renderFlags & kPpuRenderFlags_NewRenderer) && width == 256 + ppu->extraLeftRight * 2;
   if (!g_use_3d) {
     ppu->layerBuffer = ppu->bgOnlyBuffer = NULL;
@@ -823,10 +831,9 @@ static void DrawSprites(Camera *cam, const Lights *lights, const Rect *rects, in
   glDepthFunc(GL_LESS);
 }
 
-static float g_mix;  // 0 = flat, 1 = 2.5D; eases between them so switching doesn't snap
-
 static void EndDraw() {
-  g_mix = g_use_3d ? fminf(g_mix + 1 / 15.0f, 1) : fmaxf(g_mix - 1 / 15.0f, 0);  // 1/4 s
+  // 1/3 s. Leaving 2.5D for a screen it can't draw (menus, blanking) crossfades from the last scene.
+  g_mix = g_use_3d && g_enabled ? fminf(g_mix + 1 / 20.0f, 1) : fmaxf(g_mix - 1 / 20.0f, 0);
   if (!g_use_3d && (g_mix == 0 || !g_fbo_w)) {
     g_flat.EndDraw();
     return;
@@ -898,8 +905,8 @@ static void EndDraw() {
     glDisable(GL_DEPTH_TEST);
 
     float lx = (int16)(link_x_coord - BG2HOFS_copy) + g_zenv.ppu->extraLeftRight + 8 - g_w * 0.5f;
-    float lz = (int16)(link_y_coord - BG2VOFS_copy) + 16 - g_h * 0.5f + g_cam_level;
-    float ly = cam.eye[1] - g_cam_level;
+    float lz = (int16)(link_y_coord - BG2VOFS_copy) + 16 - g_h * 0.5f + g_cam_level * Lift();
+    float ly = cam.eye[1] - g_cam_level * Lift();
     float focus = sqrtf(lx * lx + ly * ly + (lz - cam.eye[2]) * (lz - cam.eye[2]));
     glUseProgram(g_prog_post);
     glUniform1f(glGetUniformLocation(g_prog_post, "uNear"), cam.near_z);
@@ -917,7 +924,10 @@ static void EndDraw() {
   glClear(GL_COLOR_BUFFER_BIT);
   glViewport(vx, vy, vw, vh);
   glUseProgram(g_prog_post);
-  glUniform1f(glGetUniformLocation(g_prog_post, "uMix"), g_mix);
+  // Drawing 2.5D, the scene itself starts out flat: only the post effects ease in. Otherwise
+  // crossfade from the last scene to the flat frame.
+  glUniform1f(glGetUniformLocation(g_prog_post, "uEffects"), g_use_3d ? g_mix : 1.0f);
+  glUniform1f(glGetUniformLocation(g_prog_post, "uMix"), g_use_3d ? 1.0f : g_mix);
   Bind(g_prog_post, "uFlat", 2, flat);
   Bind(g_prog_post, "uColor", 3, g_tex_color);
   Bind(g_prog_post, "uLayer", 4, g_tex_layer);

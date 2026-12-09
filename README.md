@@ -26,7 +26,7 @@ A bunch of features have been added that are not supported by the original game.
 An optional output method that draws the overworld and dungeons as a tilted, lit diorama in the
 style of HD-2D games: raised cliffs and walls, upright sprites, torch and lamp light, contact
 shadows, animated water and depth-of-field blur. Menus, the world map and other screens fall back
-to the normal flat picture, with a short fade between the two.
+to the normal flat picture; switching tilts the camera up from, or back down to, the flat view.
 
 To use it, set this in `zelda3.ini`:
 
