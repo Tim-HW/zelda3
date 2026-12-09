@@ -101,7 +101,7 @@ static bool IsBarrier(uint8 a) { return g_attr_height[a] >= 16 || IsLedge(a); }
 // kMargin: extra tiles analyzed around the screen. kExtend: terrain drawn past the screen edge,
 // which fills the gaps uncovered when the ground there is lower than Link.
 // kMaxDrop/kMaxRise: levels are capped around Link; long chains of guesses add up otherwise.
-enum { kExtend = 32, kMaxDrop = 24, kMaxRise = 32, kMinRegion = 4, kMargin = 12, kGridMax = 96 * 64, kMaxEdges = 256, kMaxRuns = 1024, kRegionNone = -1 };
+enum { kExtend = 64, kMaxDrop = 24, kMaxRise = 32, kMinRegion = 4, kMargin = 12, kGridMax = 96 * 64, kMaxEdges = 256, kMaxRuns = 1024, kRegionNone = -1 };
 
 typedef struct LevelEdge { int16 a, b; int sum, n; } LevelEdge;  // level(a) - level(b) ~ sum / n
 typedef struct Ramp { int16 x, y0, y1, a, b; } Ramp;
@@ -357,8 +357,11 @@ static void SetupCamera(Camera *cam, float aspect) {
     view[12 + i] = -(axis[0] * cam->eye[0] + axis[1] * cam->eye[1] + axis[2] * cam->eye[2]);
   }
   float n = cam->near_z, fz = cam->far_z, cot = 1.0f / tanf(f);
+  // Horizontal scale: the middle row keeps the flat picture's width, so the near rows lose
+  // little at the sides; the far corners show terrain past the screen edge (kExtend).
+  float sx = cot / aspect * (2 * d * tanf(f) / H);
   float proj[16] = {
-    cot / aspect, 0, 0, 0,
+    sx, 0, 0, 0,
     0, cot, 0, 0,
     0, 0, (fz + n) / (n - fz), -1,
     0, 0, 2 * fz * n / (n - fz), 0 };
@@ -420,19 +423,20 @@ static const char kTerrainFs[] = "#version 330 core\n" LIGHTS_GLSL GLSL(
   uniform vec4 uBlobs[32];  // ground ellipses: center x, z, radius x, z
   out vec4 FragColor;
   void main() {
-    // Past the screen edge: reuse the edge pixels and fade into the background.
+    // Past the screen edge: mirror the picture, and fade into the background over the outer half.
     vec2 outside = max(-vUv, vUv - 1.0) * vec2(textureSize(uColor, 0));
-    float fog = clamp(max(outside.x, outside.y) / EXTEND, 0.0, 1.0);
+    float fog = smoothstep(0.5, 1.0, max(outside.x, outside.y) / EXTEND);
+    vec2 mv = 1.0 - abs(1.0 - abs(vUv));
     vec3 n = normalize(cross(dFdx(vPos), dFdy(vPos)));  // faces the camera
     vec3 L = normalize(vec3(-0.4, 1.0, 0.6));
     float shade = clamp(dot(n, L) / L.y, 0.0, 1.2);
     vec3 light = mix(uAmbient, 1.0, shade) + PointLights(vPos, n);
     // The game's own shadows lie on the ground: take those pixels from the full frame.
     ivec2 size = textureSize(uLayer, 0);
-    bool shadow = texelFetch(uLayer, clamp(ivec2(vUv * vec2(size)), ivec2(0), size - 1), 0).r == 7u;
+    bool shadow = texelFetch(uLayer, clamp(ivec2(mv * vec2(size)), ivec2(0), size - 1), 0).r == 7u;
     // Water (deep 0x08, shallow 0x09): sub-pixel refraction wobble and drifting glints,
     // anchored to world pixels so they don't slide when the camera scrolls.
-    vec2 pixel = vUv * uScreen, uv = vUv;
+    vec2 pixel = vUv * uScreen, uv = mv;
     ivec2 tile = clamp(ivec2(floor((pixel + uFrac) / 8.0)) + MARGIN, ivec2(0), textureSize(uAttr, 0) - 1);
     uint attr = texelFetch(uAttr, tile, 0).r;
     float glint = 0.0;
@@ -443,7 +447,7 @@ static const char kTerrainFs[] = "#version 330 core\n" LIGHTS_GLSL GLSL(
               + 0.5 * sin(w.x * 0.07 - w.y * 0.19 + uTime * 0.7);  // third wave breaks up the lattice
       glint = pow(max(c / 1.5, 0.0), 4.0) * (attr == 8u ? 0.35 : 0.2);
     }
-    vec3 tex = shadow ? texture(uFull, vUv).rgb : texture(uColor, uv).rgb;
+    vec3 tex = shadow ? texture(uFull, mv).rgb : texture(uColor, uv).rgb;
     for (int i = 0; i < uNumBlobs; i++) {
       vec2 d = (vPos.xz - uBlobs[i].xy) / uBlobs[i].zw;
       light *= 1.0 - 0.4 * smoothstep(1.0, 0.3, length(d));
