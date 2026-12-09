@@ -1,9 +1,12 @@
 TARGET_EXEC:=zelda3
 SRCS:=$(wildcard src/*.c snes/*.c) third_party/gl_core/gl_core_3_1.c third_party/opus-1.3.1-stripped/opus_decoder_amalgam.c
 OBJS:=$(SRCS:%.c=%.o)
+DEPS:=$(OBJS:%.o=%.d)
 PYTHON:=/usr/bin/env python3
 CFLAGS:=$(if $(CFLAGS),$(CFLAGS),-O2 -Werror) -I .
 CFLAGS:=${CFLAGS} $(shell sdl2-config --cflags) -DSYSTEM_VOLUME_MIXER_AVAILABLE=0
+# Track header dependencies, so editing a .h rebuilds the objects that include it.
+CFLAGS+=-MMD -MP
 
 ifeq (${OS},Windows_NT)
     WINDRES:=windres
@@ -31,7 +34,9 @@ zelda3_assets.dat:
 
 clean: clean_obj clean_gen
 clean_obj:
-	@$(RM) $(OBJS) $(TARGET_EXEC)
+	@$(RM) $(OBJS) $(DEPS) $(TARGET_EXEC)
 clean_gen:
 	@$(RM) $(RES) zelda3_assets.dat assets/zelda3_assets.dat assets/*.txt tables/*.png assets/sprites/*.png assets/*.yaml
 	@rm -rf assets/__pycache__ assets/dungeon assets/img assets/overworld assets/sound
+
+-include $(DEPS)

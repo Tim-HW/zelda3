@@ -19,9 +19,11 @@
 /zelda3
 __pycache__
 /src/*.o
+/src/*.d
 /*.exe
 /*.out
 /snes/*.o
+/snes/*.d
 /msu/
 /tmp/
 /zelda3_assets.dat
