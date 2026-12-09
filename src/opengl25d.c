@@ -381,7 +381,7 @@ typedef struct Camera {
   float mvp[16], eye[3], up[3], near_z, far_z;
 } Camera;
 
-static float g_tilt;  // radians away from straight down
+static float g_tilt, g_tilt_goal;  // radians away from straight down; g_tilt eases to the goal
 static const float kBackground[3] = { 0.04f, 0.04f, 0.07f };
 
 static void SetupCamera(Camera *cam, float aspect) {
@@ -600,7 +600,7 @@ static bool Init(SDL_Window *window) {
   if (!g_flat.Initialize(window))
     return false;
   g_window = window;
-  g_tilt = IntMin(g_config.tilt_25d ? g_config.tilt_25d : 35, 60) * 3.14159265f / 180.0f;
+  g_tilt = g_tilt_goal = IntMin(g_config.tilt_25d ? g_config.tilt_25d : 35, 60) * 3.14159265f / 180.0f;
   InitHeightTable();
   static const uint16 kShadowChars[] = { 0x28, 0x38, 0x6c, 0x6e, 0x7e };
   for (size_t i = 0; i < countof(kShadowChars); i++)
@@ -887,6 +887,7 @@ static void EndDraw() {
   // A black screen has nothing to animate: arrive through stairs, doors and warps already tilted.
   if (g_zenv.ppu->forcedBlank || g_zenv.ppu->brightness == 0)
     g_mix = g_use_3d && g_enabled ? 1.0f : 0.0f;
+  g_tilt += (g_tilt_goal - g_tilt) * 0.15f;
   if (!g_use_3d && (g_mix == 0 || !g_fbo_w)) {
     g_flat.EndDraw();
     return;
@@ -996,6 +997,15 @@ static void EndDraw() {
 
 void OpenGL25DRenderer_Toggle() {
   g_enabled = !g_enabled;
+}
+
+// Steps the tilt through 15, 25, ... 55 degrees, wrapping around; the camera eases to it.
+void OpenGL25DRenderer_CycleTilt() {
+  float deg = g_tilt_goal * 180.0f / 3.14159265f;
+  int next = 15;
+  while (next <= 55 && next <= deg + 0.5f)
+    next += 10;
+  g_tilt_goal = (next > 55 ? 15 : next) * 3.14159265f / 180.0f;
 }
 
 void OpenGL25DRenderer_Create(struct RendererFuncs *funcs) {

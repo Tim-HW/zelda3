@@ -35,6 +35,7 @@ enum {
   kKeys_VolumeUp,
   kKeys_VolumeDown,
   kKeys_Toggle25D,
+  kKeys_Tilt25D,
   kKeys_Total,
 };
 

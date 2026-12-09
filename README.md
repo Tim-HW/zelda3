@@ -37,7 +37,8 @@ Tilt = 35           # camera tilt in degrees, 1-60
 DepthOfField = 40   # blur away from Link, 0 = off, 100 = strong
 ```
 
-Press **G** in game to switch between 2.5D and flat. Setting `ExtendedAspectRatio` as well fills
+Press **G** in game to switch between 2.5D and flat, and **Shift+G** to step the tilt
+through 15, 25, 35, 45 and 55 degrees. Setting `ExtendedAspectRatio` as well fills
 more of the tilted view. It needs OpenGL 3.3.
 
 It is a renderer only and does not change gameplay. It reads the emulated PPU output, the tile
