@@ -99,8 +99,9 @@ static bool IsBarrier(uint8 a) { return g_attr_height[a] >= 16 || IsLedge(a); }
 // The art is a 3/4 view: something h pixels high is drawn h pixels further up the screen. So
 // each point also moves h toward the camera ("shift"). A cliff face that is n tiles tall on
 // screen and 8n high then stands exactly vertical, with its painted face on it.
-// ponytail: only the area around the screen is analyzed, so levels can pop when a cliff
-// scrolls into view; keep heights per world tile across frames if that is noticeable.
+// Only the area around the screen is analyzed, so levels found earlier are kept per world tile
+// (g_level_cache) and pin each group of regions, so ground already seen doesn't jump when a
+// cliff scrolls into view.
 // kMargin: extra tiles analyzed around the screen. kExtend: terrain drawn past the screen edge,
 // which fills the gaps uncovered when the ground there is lower than Link.
 // kMaxDrop/kMaxRise: levels are capped around Link; long chains of guesses add up otherwise.
@@ -154,8 +155,22 @@ static int LabelRegions(int gw, int gh) {
   return regions;
 }
 
-// Breadth-first over the level edges; each connected group is shifted so its lowest region is 0.
-static void SolveLevels(int regions, int nedges) {
+// Levels found in earlier frames, per world tile over 8192 px (the overworld, or the grid of
+// dungeon rooms). Cleared when the coordinate space changes: indoors/outdoors, light/dark
+// world, dungeon layer.
+enum { kCacheTiles = 1024, kVotes = 4 };
+static int16 g_level_cache[kCacheTiles * kCacheTiles];
+static int g_cache_key = -1;
+static int16 g_region_group[kGridMax], g_group_lowest[kGridMax];
+static int16 g_vote_d[kGridMax][kVotes], g_vote_n[kGridMax][kVotes];
+
+static int16 *CachedLevel(int tx, int ty) {
+  return &g_level_cache[(ty & (kCacheTiles - 1)) * kCacheTiles + (tx & (kCacheTiles - 1))];
+}
+
+// Breadth-first over the level edges gives each connected group its relative levels. The group
+// is then placed where most of its tiles were seen before, or with its lowest region at 0.
+static void SolveLevels(int regions, int nedges, int tx0, int ty0, int gw, int gh) {
   for (int r = 0; r < regions; r++)
     g_region_level[r] = INT16_MIN;
   for (int root = 0; root < regions; root++) {
@@ -166,6 +181,7 @@ static void SolveLevels(int regions, int nedges) {
     g_stack[tail++] = (int16)root;
     while (head < tail) {
       int r = g_stack[head++];
+      g_region_group[r] = (int16)root;
       for (int i = 0; i < nedges; i++) {
         LevelEdge *e = &g_edges[i];
         int other = e->a == r ? e->b : e->b == r ? e->a : -1;
@@ -177,8 +193,26 @@ static void SolveLevels(int regions, int nedges) {
         g_stack[tail++] = (int16)other;
       }
     }
-    for (int i = 0; i < tail; i++)
-      g_region_level[g_stack[i]] -= (int16)lowest;
+    g_group_lowest[root] = (int16)lowest;
+    memset(g_vote_n[root], 0, sizeof(g_vote_n[root]));
+  }
+  for (int y = 0; y < gh; y++) {
+    for (int x = 0; x < gw; x++) {
+      int r = g_grid_region[y * gw + x], c = *CachedLevel(tx0 + x - kMargin, ty0 + y - kMargin);
+      if (r == kRegionNone || c == INT16_MIN)
+        continue;
+      int g = g_region_group[r], d = c - g_region_level[r], k = 0;
+      while (k < kVotes && g_vote_n[g][k] && g_vote_d[g][k] != d)
+        k++;
+      if (k < kVotes)
+        g_vote_d[g][k] = (int16)d, g_vote_n[g][k]++;
+    }
+  }
+  for (int r = 0; r < regions; r++) {
+    int g = g_region_group[r], best = 0;
+    for (int k = 1; k < kVotes; k++)
+      if (g_vote_n[g][k] > g_vote_n[g][best]) best = k;
+    g_region_level[r] += (int16)(g_vote_n[g][best] ? g_vote_d[g][best] : -g_group_lowest[g]);
   }
 }
 
@@ -219,7 +253,18 @@ static void BuildHeightMap() {
       y = y1;
     }
   }
-  SolveLevels(regions, nedges);
+  int key = player_is_indoors ? 2 + (link_is_on_lower_level != 0) : (overworld_area_index & 0x40) != 0;
+  if (key != g_cache_key) {
+    g_cache_key = key;
+    for (int i = 0; i < kCacheTiles * kCacheTiles; i++)
+      g_level_cache[i] = INT16_MIN;
+  }
+  SolveLevels(regions, nedges, tx0, ty0, gw, gh);
+  // Remember the solved levels; the caps and pocket fixes below are only for display.
+  for (int y = 0; y < gh; y++)
+    for (int x = 0; x < gw; x++)
+      if (g_grid_region[y * gw + x] != kRegionNone)
+        *CachedLevel(tx0 + x - kMargin, ty0 + y - kMargin) = g_region_level[g_grid_region[y * gw + x]];
 
   // Keep the ground Link stands on where the flat game would show it.
   int lx = ((link_x_coord + 8) >> 3) - tx0 + kMargin, ly = ((link_y_coord + 12) >> 3) - ty0 + kMargin;
