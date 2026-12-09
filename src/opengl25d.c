@@ -425,6 +425,7 @@ static const char kTerrainFs[] = "#version 330 core\n" LIGHTS_GLSL GLSL(
   uniform vec2 uFrac, uScreen, uScroll;
   uniform float uAmbient, uTime;
   uniform int uNumBlobs;
+  uniform float uBlobStrength;
   uniform vec4 uBlobs[32];  // ground ellipses: center x, z, radius x, z
   out vec4 FragColor;
   void main() {
@@ -455,7 +456,7 @@ static const char kTerrainFs[] = "#version 330 core\n" LIGHTS_GLSL GLSL(
     vec3 tex = shadow ? texture(uFull, mv).rgb : texture(uColor, uv).rgb;
     for (int i = 0; i < uNumBlobs; i++) {
       vec2 d = (vPos.xz - uBlobs[i].xy) / uBlobs[i].zw;
-      light *= 1.0 - 0.4 * smoothstep(1.0, 0.3, length(d));
+      light *= 1.0 - uBlobStrength * smoothstep(1.0, 0.3, length(d));
     }
     FragColor = vec4(mix((tex + glint * vec3(0.9, 0.95, 1.0)) * light, BACKGROUND, fog), 1.0);
   }
@@ -771,7 +772,10 @@ static void CollectLights(Lights *l) {
 static void SetLights(GLuint prog, const Lights *l) {
   glUniform1i(glGetUniformLocation(prog, "uNumLights"), l->n);
   glUniform4fv(glGetUniformLocation(prog, "uLightPos"), kMaxLights, l->pos);
-  glUniform3fv(glGetUniformLocation(prog, "uLightColor"), kMaxLights, l->color);
+  float color[countof(l->color)];  // lights grow in with the tilt
+  for (size_t i = 0; i < countof(color); i++)
+    color[i] = l->color[i] * Lift();
+  glUniform3fv(glGetUniformLocation(prog, "uLightColor"), kMaxLights, color);
 }
 
 // Soft contact shadow on the ground under each standing character (the game's own shadow is
@@ -788,6 +792,7 @@ static void SetBlobShadows(GLuint prog, const Rect *rects, int n) {
     b[2] = w * 0.45f, b[3] = w * 0.2f;
   }
   glUniform1i(glGetUniformLocation(prog, "uNumBlobs"), nb);
+  glUniform1f(glGetUniformLocation(prog, "uBlobStrength"), 0.4f * Lift());
   glUniform4fv(glGetUniformLocation(prog, "uBlobs"), kMaxBlobs, blobs);
 }
 
@@ -834,6 +839,9 @@ static void DrawSprites(Camera *cam, const Lights *lights, const Rect *rects, in
 static void EndDraw() {
   // 1/3 s. Leaving 2.5D for a screen it can't draw (menus, blanking) crossfades from the last scene.
   g_mix = g_use_3d && g_enabled ? fminf(g_mix + 1 / 20.0f, 1) : fmaxf(g_mix - 1 / 20.0f, 0);
+  // A black screen has nothing to animate: arrive through stairs, doors and warps already tilted.
+  if (g_zenv.ppu->forcedBlank || g_zenv.ppu->brightness == 0)
+    g_mix = g_use_3d && g_enabled ? 1.0f : 0.0f;
   if (!g_use_3d && (g_mix == 0 || !g_fbo_w)) {
     g_flat.EndDraw();
     return;
