@@ -17,6 +17,24 @@
 #include "snes/ppu.h"
 
 #define CODE(...) "#version 330 core\n" #__VA_ARGS__
+#define GLSL(...) #__VA_ARGS__
+
+enum { kMaxLights = 16 };
+// Point lights (torches, fire): warm glow that fades out at the light's radius.
+#define LIGHTS_GLSL GLSL( \
+  uniform int uNumLights; \
+  uniform vec4 uLightPos[16]; \
+  uniform vec3 uLightColor[16]; \
+  vec3 PointLights(vec3 p, vec3 n) { \
+    vec3 sum = vec3(0.0); \
+    for (int i = 0; i < uNumLights; i++) { \
+      vec3 d = uLightPos[i].xyz - p; \
+      float att = clamp(1.0 - length(d) / uLightPos[i].w, 0.0, 1.0); \
+      sum += uLightColor[i] * att * att * (0.4 + 0.6 * max(dot(n, normalize(d)), 0.0)); \
+    } \
+    return sum; \
+  } \
+)
 
 void OpenGLRenderer_Create(struct RendererFuncs *funcs, bool use_opengl_es);
 
@@ -351,7 +369,7 @@ static const char kTerrainVs[] = CODE(
   }
 );
 
-static const char kTerrainFs[] = CODE(
+static const char kTerrainFs[] = "#version 330 core\n" LIGHTS_GLSL GLSL(
   in vec2 vUv;
   in vec3 vPos;
   uniform sampler2D uColor;
@@ -364,8 +382,8 @@ static const char kTerrainFs[] = CODE(
     vec3 n = normalize(cross(dFdx(vPos), dFdy(vPos)));  // faces the camera
     vec3 L = normalize(vec3(-0.4, 1.0, 0.6));
     float shade = clamp(dot(n, L) / L.y, 0.0, 1.2);
-    shade = mix(uAmbient, 1.0, shade);
-    FragColor = vec4(mix(texture(uColor, vUv).rgb * shade, BACKGROUND, fog), 1.0);
+    vec3 light = mix(uAmbient, 1.0, shade) + PointLights(vPos, n);
+    FragColor = vec4(mix(texture(uColor, vUv).rgb * light, BACKGROUND, fog), 1.0);
   }
 );
 
@@ -374,15 +392,18 @@ static const char kSpriteVs[] = CODE(
   layout(location = 1) in vec2 aUv;
   uniform mat4 uMvp;
   out vec2 vUv;
+  out vec3 vPos;
   void main() {
     vUv = aUv;
+    vPos = aPos;
     gl_Position = uMvp * vec4(aPos, 1.0);
   }
 );
 
 // Shared by sprites and the HUD overlay: show only pixels whose winning layer is uLayerId.
-static const char kMaskedFs[] = CODE(
+static const char kMaskedFs[] = "#version 330 core\n" LIGHTS_GLSL GLSL(
   in vec2 vUv;
+  in vec3 vPos;
   uniform sampler2D uColor;
   uniform usampler2D uLayer;
   uniform uint uLayerId;
@@ -391,15 +412,20 @@ static const char kMaskedFs[] = CODE(
     ivec2 p = ivec2(vUv * vec2(textureSize(uLayer, 0)));
     if (texelFetch(uLayer, p, 0).r != uLayerId)
       discard;
-    FragColor = vec4(texture(uColor, vUv).rgb, 1.0);
+    vec3 light = vec3(1.0);
+    if (uNumLights > 0)
+      light += PointLights(vPos, normalize(cross(dFdx(vPos), dFdy(vPos))));
+    FragColor = vec4(texture(uColor, vUv).rgb * light, 1.0);
   }
 );
 
 static const char kFullscreenVs[] = CODE(
   layout(location = 0) in vec2 aPos;
   out vec2 vUv;
+  out vec3 vPos;
   void main() {
     vUv = vec2(aPos.x * 0.5 + 0.5, 0.5 - aPos.y * 0.5);  // game textures are top-down
+    vPos = vec3(0.0);
     gl_Position = vec4(aPos, 0.0, 1.0);
   }
 );
@@ -457,7 +483,7 @@ static bool Init(SDL_Window *window) {
            kExtend, kBackground[0], kBackground[1], kBackground[2], strchr(kTerrainFs, '\n') + 1);
   g_prog_terrain = Compile(vs, fs);
   g_prog_sprite = Compile(kSpriteVs, kMaskedFs);
-  g_prog_overlay = Compile(kFullscreenVs, kMaskedFs);
+  g_prog_overlay = Compile(kFullscreenVs, kMaskedFs);  // uNumLights stays 0: HUD is unlit
   g_prog_post = Compile(kFullscreenVs, kPostFs);
   g_tex_color = NewTexture();
   g_tex_bg = NewTexture();
@@ -564,6 +590,14 @@ static void Bind(GLuint prog, const char *name, int unit, GLuint tex) {
   glUniform1i(glGetUniformLocation(prog, name), unit);
 }
 
+// Height and 3/4-view shift of the ground at a screen pixel (may be off screen, within the margin).
+static void GroundAt(int sx, int sy, float *height, float *shift) {
+  int tx = IntMin(IntMax((int)floorf((sx + g_frac_x) / 8) + kMargin, 0), g_tw - 1);
+  int ty = IntMin(IntMax((int)floorf((sy + g_frac_y) / 8) + kMargin, 0), g_th - 1);
+  const int16 *hv = &g_height[(ty * g_tw + tx) * 4];
+  *height = hv[1], *shift = hv[3];
+}
+
 typedef struct Rect { int x0, y0, x1, y1; } Rect;
 
 // Group OAM entries that touch into one rect per character, so e.g. Link's head and body
@@ -603,7 +637,55 @@ static int CollectSpriteRects(Rect *out) {
   return n;
 }
 
-static void DrawSprites(Camera *cam) {
+typedef struct Lights { int n; float pos[kMaxLights * 4], color[kMaxLights * 3]; } Lights;
+
+static void AddLight(Lights *l, int wx, int wy, float lift, float r, float g, float b, float radius) {
+  if (l->n == kMaxLights)
+    return;
+  int sx = (int16)(wx - BG2HOFS_copy) + g_zenv.ppu->extraLeftRight, sy = (int16)(wy - BG2VOFS_copy);
+  if (sx < -radius || sx > g_w + radius || sy < -radius || sy > g_h + radius)
+    return;
+  float height, shift, flicker = 0.85f + 0.15f * sinf(frame_counter * 0.35f + l->n * 1.7f);
+  GroundAt(sx, sy, &height, &shift);
+  float *p = &l->pos[l->n * 4], *c = &l->color[l->n * 3];
+  p[0] = sx - g_w * 0.5f, p[1] = height + lift, p[2] = sy - g_h * 0.5f + shift, p[3] = radius;
+  c[0] = r * flicker, c[1] = g * flicker, c[2] = b * flicker;
+  l->n++;
+}
+
+static void CollectLights(Lights *l) {
+  l->n = 0;
+  if (player_is_indoors) {
+    // Lit torches of the current room; the tilemap wraps every 512 pixels.
+    for (int i = dung_index_of_torches_start; i < dung_index_of_torches; i += 2) {
+      uint16 t = dung_object_tilemap_pos[i >> 1];
+      if (!(t & 0x8000))
+        continue;
+      int tile = (t >> 1) & 0xfff;
+      int wx = (BG2HOFS_copy & ~0x1ff) + (tile & 63) * 8 + 8, wy = (BG2VOFS_copy & ~0x1ff) + (tile >> 6) * 8 + 8;
+      if (wx < BG2HOFS_copy - 128) wx += 512;
+      if (wy < BG2VOFS_copy - 128) wy += 512;
+      AddLight(l, wx, wy, 14, 0.8f, 0.45f, 0.15f, 96);
+    }
+    if (dung_want_lights_out && link_item_torch)  // the lamp lights up dark rooms around Link
+      AddLight(l, link_x_coord + 8, link_y_coord + 12, 20, 0.5f, 0.4f, 0.25f, 80);
+  }
+  for (int k = 0; k < 10; k++) {
+    int type = ancilla_type[k], wx = ancilla_x_lo[k] | ancilla_x_hi[k] << 8, wy = ancilla_y_lo[k] | ancilla_y_hi[k] << 8;
+    if (type == 0x02 || type == 0x2f || type == 0x32 || type == 0x34)  // fire rod, lamp flame, fireballs, fire
+      AddLight(l, wx + 8, wy + 8, 8, 1.0f, 0.5f, 0.15f, 72);
+    else if (type == 0x33 || type == 0x3a)  // explosions
+      AddLight(l, wx + 8, wy + 8, 12, 1.5f, 0.9f, 0.4f, 128);
+  }
+}
+
+static void SetLights(GLuint prog, const Lights *l) {
+  glUniform1i(glGetUniformLocation(prog, "uNumLights"), l->n);
+  glUniform4fv(glGetUniformLocation(prog, "uLightPos"), kMaxLights, l->pos);
+  glUniform3fv(glGetUniformLocation(prog, "uLightColor"), kMaxLights, l->color);
+}
+
+static void DrawSprites(Camera *cam, const Lights *lights) {
   Rect rects[kMaxQuads];
   int n = CollectSpriteRects(rects);
   static float verts[kMaxQuads * 6 * 5];
@@ -611,9 +693,9 @@ static void DrawSprites(Camera *cam) {
   for (int i = 0; i < n; i++) {
     Rect r = rects[i];
     int fx = IntMin(IntMax((r.x0 + r.x1) / 2, 0), g_w - 1), fy = IntMin(IntMax(r.y1 - 1, 0), g_h - 1);
-    const int16 *hv = &g_height[(((int)((fy + g_frac_y) / 8) + kMargin) * g_tw + (int)((fx + g_frac_x) / 8) + kMargin) * 4];
-    float ground = hv[1];
-    float bz = r.y1 - g_h * 0.5f + hv[3];
+    float ground, shift;
+    GroundAt(fx, fy, &ground, &shift);
+    float bz = r.y1 - g_h * 0.5f + shift;
     // corners: (x, distance above the bottom edge)
     float cx[4] = { (float)r.x0, (float)r.x1, (float)r.x0, (float)r.x1 };
     float cy[4] = { (float)(r.y1 - r.y0), (float)(r.y1 - r.y0), 0, 0 };
@@ -631,6 +713,7 @@ static void DrawSprites(Camera *cam) {
   if (!n)
     return;
   glUseProgram(g_prog_sprite);
+  SetLights(g_prog_sprite, lights);
   glUniformMatrix4fv(glGetUniformLocation(g_prog_sprite, "uMvp"), 1, GL_FALSE, cam->mvp);
   Bind(g_prog_sprite, "uColor", 0, g_tex_color);
   Bind(g_prog_sprite, "uLayer", 1, g_tex_layer);
@@ -693,9 +776,12 @@ static void EndDraw() {
   glUniform1f(glGetUniformLocation(g_prog_terrain, "uAmbient"), player_is_indoors ? 0.55f : 0.7f);
   Bind(g_prog_terrain, "uColor", 0, g_tex_bg);
   Bind(g_prog_terrain, "uHeight", 1, g_tex_height);
+  Lights lights;
+  CollectLights(&lights);
+  SetLights(g_prog_terrain, &lights);
   glBindVertexArray(g_mesh_vao);
   glDrawElements(GL_TRIANGLES, g_mesh_count, GL_UNSIGNED_INT, 0);
-  DrawSprites(&cam);
+  DrawSprites(&cam, &lights);
   glDisable(GL_DEPTH_TEST);
 
   // Post-process to the window.
