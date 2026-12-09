@@ -246,6 +246,7 @@
     <ClCompile Include="src\poly.c" />
     <ClCompile Include="src\select_file.c" />
     <ClCompile Include="src\opengl.c" />
+    <ClCompile Include="src\opengl25d.c" />
     <ClCompile Include="snes\apu.c">
       <Optimization Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Disabled</Optimization>
       <InlineFunctionExpansion Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Disabled</InlineFunctionExpansion>

@@ -34,6 +34,7 @@ enum {
   kKeys_ToggleRenderer,
   kKeys_VolumeUp,
   kKeys_VolumeDown,
+  kKeys_Toggle25D,
   kKeys_Total,
 };
 
@@ -42,6 +43,7 @@ enum {
   kOutputMethod_SDLSoftware,
   kOutputMethod_OpenGL,
   kOutputMethod_OpenGL_ES,
+  kOutputMethod_OpenGL25D,
 };
 
 typedef struct Config {
@@ -55,6 +57,8 @@ typedef struct Config {
   bool enable_audio;
   bool linear_filtering;
   uint8 output_method;
+  uint8 tilt_25d;
+  bool depth_of_field;
   uint16 audio_freq;
   uint8 audio_channels;
   uint16 audio_samples;

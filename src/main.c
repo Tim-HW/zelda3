@@ -275,6 +275,8 @@ static const struct RendererFuncs kSdlRendererFuncs  = {
 };
 
 void OpenGLRenderer_Create(struct RendererFuncs *funcs, bool use_opengl_es);
+void OpenGL25DRenderer_Create(struct RendererFuncs *funcs);
+void OpenGL25DRenderer_Toggle();
 
 #undef main
 int main(int argc, char** argv) {
@@ -340,6 +342,10 @@ int main(int argc, char** argv) {
       g_config.output_method == kOutputMethod_OpenGL_ES) {
     g_win_flags |= SDL_WINDOW_OPENGL;
     OpenGLRenderer_Create(&g_renderer_funcs, (g_config.output_method == kOutputMethod_OpenGL_ES));
+  } else if (g_config.output_method == kOutputMethod_OpenGL25D) {
+    g_win_flags |= SDL_WINDOW_OPENGL;
+    g_ppu_render_flags |= kPpuRenderFlags_NewRenderer;  // 2.5D needs the line renderer's layer info
+    OpenGL25DRenderer_Create(&g_renderer_funcs);
   } else {
     g_renderer_funcs = kSdlRendererFuncs;
   }
@@ -642,6 +648,7 @@ static void HandleCommand_Locked(uint32 j, bool pressed) {
     case kKeys_WindowSmaller: ChangeWindowScale(-1); break;
     case kKeys_DisplayPerf: g_display_perf ^= 1; break;
     case kKeys_ToggleRenderer: g_ppu_render_flags ^= kPpuRenderFlags_NewRenderer; break;
+    case kKeys_Toggle25D: OpenGL25DRenderer_Toggle(); break;
     case kKeys_VolumeUp:
     case kKeys_VolumeDown: HandleVolumeAdjustment(j == kKeys_VolumeUp ? 1 : -1); break;
     default: assert(0);

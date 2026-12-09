@@ -193,6 +193,9 @@
     <ClCompile Include="src\opengl.c">
       <Filter>Zelda</Filter>
     </ClCompile>
+    <ClCompile Include="src\opengl25d.c">
+      <Filter>Zelda</Filter>
+    </ClCompile>
     <ClCompile Include="src\nmi.c">
       <Filter>Zelda</Filter>
     </ClCompile>

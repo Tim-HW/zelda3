@@ -52,6 +52,11 @@ struct Ppu {
   uint8_t renderFlags;
   uint32_t renderPitch;
   uint8_t *renderBuffer;
+  // Optional, same layout as renderBuffer (layerBuffer has 1 byte per pixel).
+  // layerBuffer gets the winning layer of each pixel (0-2 BG1-3, 4 OBJ, 5 backdrop).
+  // bgOnlyBuffer gets the main screen drawn without OBJ and BG3.
+  uint8_t *layerBuffer;
+  uint8_t *bgOnlyBuffer;
   uint8_t extraLeftCur, extraRightCur, extraLeftRight, extraBottomCur;
   float mode7PerspectiveLow, mode7PerspectiveHigh;
 

@@ -34,7 +34,7 @@ enum {
 };
 
 Ppu* ppu_init() {
-  Ppu* ppu = (Ppu * )malloc(sizeof(Ppu));
+  Ppu* ppu = (Ppu * )calloc(1, sizeof(Ppu));
   ppu->extraLeftRight = kPpuExtraLeftRight;
   return ppu;
 }
@@ -839,7 +839,7 @@ static void PpuDrawBackgrounds(Ppu *ppu, int y, bool sub) {
   }
 }
 
-static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
+static NOINLINE void PpuDrawWholeLineInner(Ppu *ppu, uint y) {
   if (ppu->forcedBlank) {
     uint8 *dst = &ppu->renderBuffer[(y - 1) * ppu->renderPitch];
     size_t n = sizeof(uint32) * (256 + ppu->extraLeftRight * 2);
@@ -945,6 +945,26 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
   if (ppu->extraLeftRight - ppu->extraRightCur != 0)
     memset(dst_org + (256 + ppu->extraLeftRight * 2 - (ppu->extraLeftRight - ppu->extraRightCur)), 0,
         sizeof(uint32) * (ppu->extraLeftRight - ppu->extraRightCur));
+}
+
+static void PpuDrawWholeLine(Ppu *ppu, uint y) {
+  PpuDrawWholeLineInner(ppu, y);
+  if (ppu->mode == 7 || ppu->forcedBlank)
+    return;  // side buffers are only used for mode 1 scenes
+  if (ppu->layerBuffer) {
+    uint8 *dst = &ppu->layerBuffer[(y - 1) * (ppu->renderPitch >> 2)];
+    const PpuZbufType *src = &ppu->bgBuffers[0].data[kPpuExtraLeftRight - ppu->extraLeftRight];
+    for (int i = 0, n = 256 + ppu->extraLeftRight * 2; i < n; i++)
+      dst[i] = (src[i] >> 8) & 0xf;
+  }
+  if (ppu->bgOnlyBuffer) {
+    uint8 *org_buffer = ppu->renderBuffer, org_enabled = ppu->screenEnabled[0];
+    ppu->renderBuffer = ppu->bgOnlyBuffer;
+    ppu->screenEnabled[0] &= ~0x14;  // hide OBJ and BG3 on the main screen
+    PpuDrawWholeLineInner(ppu, y);
+    ppu->renderBuffer = org_buffer;
+    ppu->screenEnabled[0] = org_enabled;
+  }
 }
 
 static void ppu_handlePixel(Ppu* ppu, int x, int y) {
