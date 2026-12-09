@@ -21,6 +21,32 @@ I got much assistance from spannerism's Zelda 3 JP disassembly and the other one
 
 A bunch of features have been added that are not supported by the original game. Some of them are: basic widescreen, shaders, 240 vertical res, hi-res mode7 map, MSU-1 audio, item switching, and over 30 bugfixes.
 
+## 2.5D renderer (this fork)
+
+An optional output method that draws the overworld and dungeons as a tilted, lit diorama in the
+style of HD-2D games: raised cliffs and walls, upright sprites, torch and lamp light, contact
+shadows, animated water and depth-of-field blur. Menus, the world map and other screens fall back
+to the normal flat picture, with a short fade between the two.
+
+To use it, set this in `zelda3.ini`:
+
+```
+[Graphics]
+OutputMethod = OpenGL-2.5D
+Tilt = 35           # camera tilt in degrees, 1-60
+DepthOfField = 40   # blur away from Link, 0 = off, 100 = strong
+```
+
+Press **G** in game to switch between 2.5D and flat. Setting `ExtendedAspectRatio` as well fills
+more of the tilted view. It needs OpenGL 3.3.
+
+It is a renderer only and does not change gameplay. It reads the emulated PPU output, the tile
+attributes and the game RAM each frame, and builds the 3D scene from those. Heights come from a
+heuristic, so some unusual layouts can look odd.
+
+No game data is included. As with the rest of this project, you supply your own ROM and the
+graphics are extracted from it on your machine.
+
 ## Building
 
 You must self-build for now. Steps for 64-bit Windows:<br>
