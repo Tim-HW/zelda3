@@ -13,6 +13,7 @@
 #include "config.h"
 #include "zelda_rtl.h"
 #include "variables.h"
+#include "dungeon.h"
 #include "tile_detect.h"
 #include "snes/ppu.h"
 
@@ -788,6 +789,33 @@ static void AddLight(Lights *l, int wx, int wy, float lift, float r, float g, fl
   l->n++;
 }
 
+// Wall torches are part of the room's background art; find them in its object list. Objects are
+// 3 bytes; each layer ends with 0xffff, and a layer can switch to door entries at 0xfff0.
+static void AddWallTorches(Lights *l) {
+  const uint8 *p = GetDungeonRoomLayout(dungeon_room_index);
+  int ox = (dungeon_room_index & 15) * 512, oy = (dungeon_room_index >> 4 & 15) * 512, i = 2;
+  for (int layer = 0; layer < 3; layer++) {
+    for (;;) {
+      uint16 d = WORD(p[i]);
+      if (d == 0xffff)
+        break;
+      if (d == 0xfff0) {  // doors until the end of the layer
+        for (i += 2; WORD(p[i]) != 0xffff; i += 2) {}
+        break;
+      }
+      uint8 type = p[i + 2];
+      i += 3;
+      if ((d & 0xfc) == 0xfc || type >= 0xf8)
+        continue;  // other object subtypes
+      int x = (uint8)d >> 2, y = d >> 10, count = ((d & 3) << 2 | (d >> 8 & 3)) + 1;
+      bool north = type == 0x55 || type == 0x56, west = type == 0x7f || type == 0x80;
+      for (int k = 0; (north || west) && k < count; k++)  // north: 4x2 tiles, west: 2x4, 12 tiles apart
+        AddLight(l, ox + (x + (north ? 2 + 12 * k : 1)) * 8, oy + (y + (north ? 1 : 2 + 12 * k)) * 8, 16, 0.8f, 0.45f, 0.15f, 96);
+    }
+    i += 2;
+  }
+}
+
 static void CollectLights(Lights *l) {
   l->n = 0;
   if (player_is_indoors) {
@@ -802,6 +830,7 @@ static void CollectLights(Lights *l) {
       if (wy < BG2VOFS_copy - 128) wy += 512;
       AddLight(l, wx, wy, 14, 0.8f, 0.45f, 0.15f, 96);
     }
+    AddWallTorches(l);
     if (dung_want_lights_out && link_item_torch)  // the lamp lights up dark rooms around Link
       AddLight(l, link_x_coord + 8, link_y_coord + 12, 20, 0.5f, 0.4f, 0.25f, 80);
   }
