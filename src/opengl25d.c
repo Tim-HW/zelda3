@@ -6,6 +6,7 @@
 #include <SDL.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "types.h"
 #include "util.h"
@@ -24,8 +25,9 @@ enum { kLayerBg3 = 2, kLayerObj = 4, kMaxQuads = 128 };
 static struct RendererFuncs g_flat;
 static SDL_Window *g_window;
 static bool g_enabled = true, g_use_3d;
-static uint8 *g_pixels, *g_bg_only, *g_layer, *g_height;
-static int g_w, g_h, g_alloc_w, g_alloc_h, g_tw, g_th;
+static uint8 *g_pixels, *g_bg_only, *g_layer;
+static int16 *g_height;  // per tile: height at top/bottom edge, shift at top/bottom edge
+static int g_w, g_h, g_alloc_w, g_alloc_h, g_tw, g_th;  // g_tw/g_th: height grid incl. margin
 static float g_frac_x, g_frac_y;
 static GLuint g_prog_terrain, g_prog_sprite, g_prog_overlay, g_prog_post;
 static GLuint g_tex_color, g_tex_bg, g_tex_layer, g_tex_height;
@@ -34,15 +36,15 @@ static int g_fbo_w, g_fbo_h;
 static GLuint g_mesh_vao, g_mesh_vbo, g_mesh_ibo, g_mesh_count;
 static GLuint g_quad_vao, g_sprite_vao, g_sprite_vbo;
 
-// Height in world pixels for each tile attribute (see TileDetect_ExecuteInner).
-// This is the calibration knob: tune by eye.
+// Height offset in world pixels for each tile attribute (see TileDetect_ExecuteInner).
+// Walls (16) and ledges are barriers between walkable regions; the rest is an offset from
+// the region's ground level. This is the calibration knob: tune by eye.
 static int8 g_attr_height[256];
 
 static void InitHeightTable() {
   static const uint8 kWall[] = { 0x01, 0x02, 0x03, 0x26, 0x27, 0x43,
     0x10, 0x11, 0x12, 0x13, 0x18, 0x19, 0x1a, 0x1b };  // solid and diagonal walls
-  static const uint8 kLow[] = { 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f,  // ledges
-    0x46, 0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57,  // plaque, liftables, rocks
+  static const uint8 kLow[] = { 0x46, 0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57,  // plaque, liftables, rocks
     0x58, 0x59, 0x5a, 0x5b, 0x5c, 0x5d };  // chests
   for (size_t i = 0; i < countof(kWall); i++) g_attr_height[kWall[i]] = 16;
   for (size_t i = 0; i < countof(kLow); i++) g_attr_height[kLow[i]] = 8;
@@ -52,17 +54,106 @@ static void InitHeightTable() {
   for (int i = 0xb0; i <= 0xbd; i++) g_attr_height[i] = -24;
 }
 
-static int TileHeight(int wx, int wy) {
-  uint8 attr;
+static uint8 TileAttr(int wx, int wy) {
   if (player_is_indoors) {
     // Same lookup as TileDetection_Execute, without its side effects.
-    attr = dung_bg2_attr_table[((wy & 0x1f8) << 3) + ((wx & 0x1f8) >> 3) + (link_is_on_lower_level ? 0x1000 : 0)];
-    if (attr == 0x04 || attr == 0x0b || (attr >= 0x6c && attr <= 0x6f))
-      return 16;  // solid only indoors
-  } else {
-    attr = Overworld_GetTileAttributeAtLocation(wx >> 3, wy);
+    uint8 attr = dung_bg2_attr_table[((wy & 0x1f8) << 3) + ((wx & 0x1f8) >> 3) + (link_is_on_lower_level ? 0x1000 : 0)];
+    return (attr == 0x04 || attr == 0x0b || (attr >= 0x6c && attr <= 0x6f)) ? 0x01 : attr;  // solid only indoors
   }
-  return g_attr_height[attr];
+  return Overworld_GetTileAttributeAtLocation(wx >> 3, wy);
+}
+
+static bool IsLedge(uint8 a) { return a >= 0x28 && a <= 0x2f; }
+static bool IsBarrier(uint8 a) { return g_attr_height[a] >= 16 || IsLedge(a); }
+
+// Ground levels: tiles split into walkable regions separated by barriers. Scanning each column,
+// a barrier run between two regions says which one is higher: ledges by their direction
+// (0x28 drops north, 0x29 drops south), and a cliff face of 2+ tiles means the region above it
+// is higher by the face height. Those differences are solved into one level per region, and
+// the cliff faces become ramps between the two levels.
+// The art is a 3/4 view: something h pixels high is drawn h pixels further up the screen. So
+// each point also moves h toward the camera ("shift"). A cliff face that is n tiles tall on
+// screen and 8n high then stands exactly vertical, with its painted face on it.
+// ponytail: only the area around the screen is analyzed, so levels can pop when a cliff
+// scrolls into view; keep heights per world tile across frames if that is noticeable.
+// kMargin: extra tiles analyzed around the screen. kExtend: terrain drawn past the screen edge,
+// which fills the gaps uncovered when the ground there is lower than Link.
+// kMaxDrop/kMaxRise: levels are capped around Link; long chains of guesses add up otherwise.
+enum { kExtend = 32, kMaxDrop = 24, kMaxRise = 32, kMinRegion = 4, kMargin = 12, kGridMax = 96 * 64, kMaxEdges = 256, kMaxRuns = 1024, kRegionNone = -1 };
+
+typedef struct LevelEdge { int16 a, b; int sum, n; } LevelEdge;  // level(a) - level(b) ~ sum / n
+typedef struct Ramp { int16 x, y0, y1, a, b; } Ramp;
+
+static uint8 g_grid_attr[kGridMax];
+static int16 g_grid_region[kGridMax], g_grid_top[kGridMax], g_grid_bot[kGridMax], g_grid_shift[kGridMax];
+static int16 g_stack[kGridMax], g_region_level[kGridMax], g_region_size[kGridMax];
+static LevelEdge g_edges[kMaxEdges];
+static Ramp g_ramps[kMaxRuns];
+static float g_cam_level;  // ground level under Link, eased; the camera follows it
+
+static void AddEdge(int *n, int a, int b, int d) {
+  for (int i = 0; i < *n; i++) {
+    LevelEdge *e = &g_edges[i];
+    if (e->a == a && e->b == b) { e->sum += d, e->n++; return; }
+    if (e->a == b && e->b == a) { e->sum -= d, e->n++; return; }
+  }
+  if (*n < kMaxEdges)
+    g_edges[(*n)++] = (LevelEdge){ (int16)a, (int16)b, d, 1 };
+}
+
+static int LabelRegions(int gw, int gh) {
+  int regions = 0;
+  for (int i = 0; i < gw * gh; i++)
+    g_grid_region[i] = kRegionNone;
+  for (int i = 0; i < gw * gh; i++) {
+    if (g_grid_region[i] != kRegionNone || IsBarrier(g_grid_attr[i]))
+      continue;
+    int sp = 0;
+    g_region_size[regions] = 0;
+    g_grid_region[i] = (int16)regions;
+    g_stack[sp++] = (int16)i;
+    while (sp) {
+      int t = g_stack[--sp], x = t % gw, y = t / gw;
+      g_region_size[regions]++;
+      int nb[4] = { x > 0 ? t - 1 : -1, x < gw - 1 ? t + 1 : -1, y > 0 ? t - gw : -1, y < gh - 1 ? t + gw : -1 };
+      for (int k = 0; k < 4; k++) {
+        if (nb[k] >= 0 && g_grid_region[nb[k]] == kRegionNone && !IsBarrier(g_grid_attr[nb[k]])) {
+          g_grid_region[nb[k]] = (int16)regions;
+          g_stack[sp++] = (int16)nb[k];
+        }
+      }
+    }
+    regions++;
+  }
+  return regions;
+}
+
+// Breadth-first over the level edges; each connected group is shifted so its lowest region is 0.
+static void SolveLevels(int regions, int nedges) {
+  for (int r = 0; r < regions; r++)
+    g_region_level[r] = INT16_MIN;
+  for (int root = 0; root < regions; root++) {
+    if (g_region_level[root] != INT16_MIN)
+      continue;
+    int head = 0, tail = 0, lowest = 0;
+    g_region_level[root] = 0;
+    g_stack[tail++] = (int16)root;
+    while (head < tail) {
+      int r = g_stack[head++];
+      for (int i = 0; i < nedges; i++) {
+        LevelEdge *e = &g_edges[i];
+        int other = e->a == r ? e->b : e->b == r ? e->a : -1;
+        if (other < 0 || g_region_level[other] != INT16_MIN)
+          continue;
+        int d = e->sum / e->n;
+        g_region_level[other] = (int16)(g_region_level[r] + (e->a == r ? -d : d));
+        lowest = IntMin(lowest, g_region_level[other]);
+        g_stack[tail++] = (int16)other;
+      }
+    }
+    for (int i = 0; i < tail; i++)
+      g_region_level[g_stack[i]] -= (int16)lowest;
+  }
 }
 
 static void BuildHeightMap() {
@@ -70,9 +161,102 @@ static void BuildHeightMap() {
   int tx0 = wx0 >> 3, ty0 = wy0 >> 3;  // arithmetic shift = floor
   g_frac_x = (float)(wx0 - tx0 * 8);
   g_frac_y = (float)(wy0 - ty0 * 8);
-  for (int j = 0; j < g_th; j++)
-    for (int i = 0; i < g_tw; i++)
-      g_height[j * g_tw + i] = (uint8)(TileHeight((tx0 + i) * 8, (ty0 + j) * 8) + 128);
+  int gw = g_tw, gh = g_th;
+  if (gw * gh > kGridMax)
+    Die("2.5D height grid too small");
+  for (int y = 0; y < gh; y++)
+    for (int x = 0; x < gw; x++)
+      g_grid_attr[y * gw + x] = TileAttr((tx0 + x - kMargin) * 8, (ty0 + y - kMargin) * 8);
+
+  int regions = LabelRegions(gw, gh), nedges = 0, nramps = 0;
+  for (int x = 0; x < gw; x++) {
+    for (int y = 1; y < gh - 1; y++) {
+      if (!IsBarrier(g_grid_attr[y * gw + x]) || IsBarrier(g_grid_attr[(y - 1) * gw + x]))
+        continue;
+      int y1 = y, ledge = 0;
+      for (; y1 < gh - 1 && IsBarrier(g_grid_attr[y1 * gw + x]); y1++)
+        if (g_grid_attr[y1 * gw + x] == 0x28 || g_grid_attr[y1 * gw + x] == 0x29)
+          ledge = g_grid_attr[y1 * gw + x];
+      int a = g_grid_region[(y - 1) * gw + x], b = g_grid_region[y1 * gw + x], n = y1 - y;
+      // Tiny pockets between decorations say nothing reliable about levels.
+      if (b != kRegionNone && a != b && g_region_size[a] >= kMinRegion && g_region_size[b] >= kMinRegion) {
+        int d = ledge == 0x28 ? -8 * n : ledge == 0x29 || n >= 2 ? 8 * n : 0;
+        if (d) {
+          AddEdge(&nedges, a, b, d);
+          if (nramps < kMaxRuns)
+            g_ramps[nramps++] = (Ramp){ (int16)x, (int16)y, (int16)(y1 - 1), (int16)a, (int16)b };
+        }
+      }
+      y = y1;
+    }
+  }
+  SolveLevels(regions, nedges);
+
+  // Keep the ground Link stands on where the flat game would show it.
+  int lx = ((link_x_coord + 8) >> 3) - tx0 + kMargin, ly = ((link_y_coord + 12) >> 3) - ty0 + kMargin;
+  if (lx >= 0 && lx < gw && ly >= 0 && ly < gh && g_grid_region[ly * gw + lx] != kRegionNone) {
+    float target = g_region_level[g_grid_region[ly * gw + lx]];
+    g_cam_level = fabsf(target - g_cam_level) > 64 ? target : g_cam_level + (target - g_cam_level) * 0.15f;
+  }
+  // Cap levels around Link. Ground far below moves back and uncovers rows the screen never drew;
+  // ground far above moves forward over what is in front of it.
+  for (int r = 0; r < regions; r++)
+    g_region_level[r] = (int16)IntMin(IntMax(g_region_level[r], (int)g_cam_level - kMaxDrop), (int)g_cam_level + kMaxRise);
+  // Tiny pockets take the level of the ground below them (or above, at the bottom edge).
+  for (int x = 0; x < gw; x++) {
+    for (int y = 0; y < gh; y++) {
+      int r = g_grid_region[y * gw + x];
+      if (r == kRegionNone || g_region_size[r] >= kMinRegion)
+        continue;
+      for (int k = 1; k < gh; k++) {
+        int yy = y + k < gh ? y + k : y - (k - (gh - 1 - y));
+        int rr = yy >= 0 ? g_grid_region[yy * gw + x] : kRegionNone;
+        if (rr != kRegionNone && g_region_size[rr] >= kMinRegion) { g_region_level[r] = g_region_level[rr]; break; }
+      }
+    }
+  }
+
+  // Walkable tiles: region level + offset. Plain obstacles: the ground below them + their height.
+  for (int x = 0; x < gw; x++) {
+    for (int y = 0; y < gh; y++) {
+      int i = y * gw + x, h, base = 0;
+      uint8 attr = g_grid_attr[i];
+      if (!IsBarrier(attr)) {
+        base = g_region_level[g_grid_region[i]];
+        h = base + g_attr_height[attr];
+      } else {
+        for (int k = 1; k <= 6; k++) {
+          int yy = y + k < gh ? y + k : -1, yu = y - k >= 0 ? y - k : -1;
+          if (yy >= 0 && g_grid_region[yy * gw + x] != kRegionNone) { base = g_region_level[g_grid_region[yy * gw + x]]; break; }
+          if (yu >= 0 && g_grid_region[yu * gw + x] != kRegionNone) { base = g_region_level[g_grid_region[yu * gw + x]]; break; }
+        }
+        h = base + (IsLedge(attr) ? 8 : 16);
+      }
+      g_grid_top[i] = g_grid_bot[i] = (int16)h;
+      g_grid_shift[i] = (int16)base;  // objects sit on the ground; only the ground level shifts
+    }
+  }
+  for (int r = 0; r < nramps; r++) {
+    Ramp *rp = &g_ramps[r];
+    int ha = g_region_level[rp->a], hb = g_region_level[rp->b], n = rp->y1 - rp->y0 + 1;
+    if (abs(ha - hb) < 4)
+      continue;
+    for (int k = 0; k < n; k++) {
+      int i = (rp->y0 + k) * gw + rp->x;
+      g_grid_top[i] = (int16)(ha + (hb - ha) * k / n);
+      g_grid_bot[i] = (int16)(ha + (hb - ha) * (k + 1) / n);
+      g_grid_shift[i] = INT16_MIN;  // shift equals height on faces
+    }
+  }
+  for (int j = 0; j < g_th; j++) {
+    for (int i = 0; i < g_tw; i++) {
+      int gi = j * gw + i;
+      int16 *o = &g_height[gi * 4];
+      o[0] = g_grid_top[gi], o[1] = g_grid_bot[gi];
+      o[2] = g_grid_shift[gi] == INT16_MIN ? o[0] : g_grid_shift[gi];
+      o[3] = g_grid_shift[gi] == INT16_MIN ? o[1] : g_grid_shift[gi];
+    }
+  }
 }
 
 // ---- small matrix helpers (column-major, like GL) ----
@@ -90,6 +274,7 @@ typedef struct Camera {
 } Camera;
 
 static float g_tilt;  // radians away from straight down
+static const float kBackground[3] = { 0.04f, 0.04f, 0.07f };
 
 static void SetupCamera(Camera *cam, float aspect) {
   const float f = 15.0f * 3.14159265f / 180.0f;  // half vertical fov
@@ -99,6 +284,7 @@ static void SetupCamera(Camera *cam, float aspect) {
   float c = H * 0.5f - d * (sinf(t) - cosf(t) * tanf(t - f));
   float dir[3] = { 0, cosf(t), sinf(t) };  // from target to eye
   for (int i = 0; i < 3; i++) cam->eye[i] = (i == 2 ? c : 0) + d * dir[i];
+  cam->eye[1] += g_cam_level, cam->eye[2] += g_cam_level;  // a level L is at height L, shifted L
   cam->up[0] = 0, cam->up[1] = sinf(t), cam->up[2] = -cosf(t);
   cam->near_z = d * 0.25f, cam->far_z = d * 3.0f;
   // view = rows (right, up, back) with back = dir
@@ -150,15 +336,16 @@ static GLuint Compile(const char *vs_code, const char *fs_code) {
 static const char kTerrainVs[] = CODE(
   layout(location = 0) in vec2 aCorner;
   uniform mat4 uMvp;
-  uniform sampler2D uHeight;
+  uniform isampler2D uHeight;
   uniform vec2 uFrac, uScreen;
   out vec2 vUv;
   out vec3 vPos;
   void main() {
-    vec2 pixel = min(aCorner, uScreen - 1.0);
+    vec2 pixel = min(aCorner, uScreen + EXTEND - 1.0);
     ivec2 tile = ivec2(floor((pixel + uFrac) / 8.0));
-    float h = texelFetch(uHeight, tile, 0).r * 255.0 - 128.0;
-    vPos = vec3(aCorner.x - uScreen.x * 0.5, h, aCorner.y - uScreen.y * 0.5);
+    vec4 hv = vec4(texelFetch(uHeight, tile + MARGIN, 0));  // height top/bottom, shift top/bottom
+    float fy = (pixel.y + uFrac.y) / 8.0 - float(tile.y);
+    vPos = vec3(aCorner.x - uScreen.x * 0.5, mix(hv.x, hv.y, fy), aCorner.y - uScreen.y * 0.5 + mix(hv.z, hv.w, fy));
     vUv = aCorner / uScreen;
     gl_Position = uMvp * vec4(vPos, 1.0);
   }
@@ -171,11 +358,14 @@ static const char kTerrainFs[] = CODE(
   uniform float uAmbient;
   out vec4 FragColor;
   void main() {
+    // Past the screen edge: reuse the edge pixels and fade into the background.
+    vec2 outside = max(-vUv, vUv - 1.0) * vec2(textureSize(uColor, 0));
+    float fog = clamp(max(outside.x, outside.y) / EXTEND, 0.0, 1.0);
     vec3 n = normalize(cross(dFdx(vPos), dFdy(vPos)));  // faces the camera
     vec3 L = normalize(vec3(-0.4, 1.0, 0.6));
     float shade = clamp(dot(n, L) / L.y, 0.0, 1.2);
     shade = mix(uAmbient, 1.0, shade);
-    FragColor = vec4(texture(uColor, vUv).rgb * shade, 1.0);
+    FragColor = vec4(mix(texture(uColor, vUv).rgb * shade, BACKGROUND, fog), 1.0);
   }
 );
 
@@ -218,7 +408,7 @@ static const char kFullscreenVs[] = CODE(
 static const char kPostFs[] = CODE(
   in vec2 vUv;
   uniform sampler2D uScene, uDepth;
-  uniform float uNear, uFar, uFocus, uFocusRange, uBlurMax;
+  uniform float uNear, uFar, uFocus, uSharp, uFocusRange, uBlurMax;
   out vec4 FragColor;
   float Linear(vec2 uv) {
     float z = texture(uDepth, uv).r * 2.0 - 1.0;
@@ -227,7 +417,7 @@ static const char kPostFs[] = CODE(
   void main() {
     vec2 uv = vec2(vUv.x, 1.0 - vUv.y);  // FBO is bottom-up
     vec2 texel = 1.0 / vec2(textureSize(uScene, 0));
-    float radius = uBlurMax * clamp(abs(Linear(uv) - uFocus) / uFocusRange, 0.0, 1.0);
+    float radius = uBlurMax * clamp((abs(Linear(uv) - uFocus) - uSharp) / uFocusRange, 0.0, 1.0);
     vec3 col = texture(uScene, uv).rgb, glow = vec3(0.0);
     for (int i = 0; i < 12; i++) {
       float a = float(i) * 2.39996;
@@ -260,7 +450,12 @@ static bool Init(SDL_Window *window) {
   g_window = window;
   g_tilt = IntMin(g_config.tilt_25d ? g_config.tilt_25d : 35, 60) * 3.14159265f / 180.0f;
   InitHeightTable();
-  g_prog_terrain = Compile(kTerrainVs, kTerrainFs);
+  char vs[sizeof(kTerrainVs) + 64], fs[sizeof(kTerrainFs) + 96];
+  snprintf(vs, sizeof(vs), "#version 330 core\n#define MARGIN %d\n#define EXTEND %d.0\n%s",
+           kMargin, kExtend, strchr(kTerrainVs, '\n') + 1);
+  snprintf(fs, sizeof(fs), "#version 330 core\n#define EXTEND %d.0\n#define BACKGROUND vec3(%f, %f, %f)\n%s",
+           kExtend, kBackground[0], kBackground[1], kBackground[2], strchr(kTerrainFs, '\n') + 1);
+  g_prog_terrain = Compile(vs, fs);
   g_prog_sprite = Compile(kSpriteVs, kMaskedFs);
   g_prog_overlay = Compile(kFullscreenVs, kMaskedFs);
   g_prog_post = Compile(kFullscreenVs, kPostFs);
@@ -301,14 +496,14 @@ static void Destroy() {
 
 // One vertex per pixel corner, so height steps are at most one pixel wide.
 static void BuildMesh() {
-  int vw = g_w + 1, vh = g_h + 1;
+  int mw = g_w + 2 * kExtend, mh = g_h + 2 * kExtend, vw = mw + 1, vh = mh + 1;
   float *v = malloc(vw * vh * 2 * sizeof(float));
-  uint32 *idx = malloc(g_w * g_h * 6 * sizeof(uint32)), *ip = idx;
+  uint32 *idx = malloc(mw * mh * 6 * sizeof(uint32)), *ip = idx;
   for (int y = 0; y < vh; y++)
     for (int x = 0; x < vw; x++)
-      v[(y * vw + x) * 2] = (float)x, v[(y * vw + x) * 2 + 1] = (float)y;
-  for (int y = 0; y < g_h; y++)
-    for (int x = 0; x < g_w; x++) {
+      v[(y * vw + x) * 2] = (float)(x - kExtend), v[(y * vw + x) * 2 + 1] = (float)(y - kExtend);
+  for (int y = 0; y < mh; y++)
+    for (int x = 0; x < mw; x++) {
       uint32 a = y * vw + x, b = a + 1, c = a + vw, d = c + 1;
       *ip++ = a, *ip++ = c, *ip++ = b, *ip++ = b, *ip++ = c, *ip++ = d;
     }
@@ -344,11 +539,11 @@ static void BeginDraw(int width, int height, uint8 **pixels, int *pitch) {
   }
   if (width != g_alloc_w || height != g_alloc_h) {
     g_alloc_w = width, g_alloc_h = height;
-    g_tw = width / 8 + 2, g_th = height / 8 + 2;
+    g_tw = width / 8 + 2 + 2 * kMargin, g_th = height / 8 + 2 + 2 * kMargin;
     free(g_bg_only), free(g_layer), free(g_height);
     g_bg_only = malloc(width * height * 4);
     g_layer = malloc(width * height);
-    g_height = malloc(g_tw * g_th);
+    g_height = malloc(g_tw * g_th * 4 * sizeof(int16));
     BuildMesh();
   }
   memset(g_bg_only, 0, width * height * 4);
@@ -416,8 +611,9 @@ static void DrawSprites(Camera *cam) {
   for (int i = 0; i < n; i++) {
     Rect r = rects[i];
     int fx = IntMin(IntMax((r.x0 + r.x1) / 2, 0), g_w - 1), fy = IntMin(IntMax(r.y1 - 1, 0), g_h - 1);
-    float ground = g_height[(int)((fy + g_frac_y) / 8) * g_tw + (int)((fx + g_frac_x) / 8)] - 128.0f;
-    float bz = r.y1 - g_h * 0.5f;
+    const int16 *hv = &g_height[(((int)((fy + g_frac_y) / 8) + kMargin) * g_tw + (int)((fx + g_frac_x) / 8) + kMargin) * 4];
+    float ground = hv[1];
+    float bz = r.y1 - g_h * 0.5f + hv[3];
     // corners: (x, distance above the bottom edge)
     float cx[4] = { (float)r.x0, (float)r.x1, (float)r.x0, (float)r.x1 };
     float cy[4] = { (float)(r.y1 - r.y0), (float)(r.y1 - r.y0), 0, 0 };
@@ -468,7 +664,7 @@ static void EndDraw() {
   Upload(g_tex_color, GL_RGBA, g_w, g_h, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, g_pixels);
   Upload(g_tex_bg, GL_RGBA, g_w, g_h, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, g_bg_only);
   Upload(g_tex_layer, GL_R8UI, g_w, g_h, GL_RED_INTEGER, GL_UNSIGNED_BYTE, g_layer);
-  Upload(g_tex_height, GL_R8, g_tw, g_th, GL_RED, GL_UNSIGNED_BYTE, g_height);
+  Upload(g_tex_height, GL_RGBA16I, g_tw, g_th, GL_RGBA_INTEGER, GL_SHORT, g_height);
 
   if (vw != g_fbo_w || vh != g_fbo_h) {
     g_fbo_w = vw, g_fbo_h = vh;
@@ -487,7 +683,7 @@ static void EndDraw() {
   // Scene into the FBO.
   glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
   glViewport(0, 0, vw, vh);
-  glClearColor(0.04f, 0.04f, 0.07f, 1.0f);
+  glClearColor(kBackground[0], kBackground[1], kBackground[2], 1.0f);
   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
   glEnable(GL_DEPTH_TEST);
   glUseProgram(g_prog_terrain);
@@ -509,14 +705,16 @@ static void EndDraw() {
   glClear(GL_COLOR_BUFFER_BIT);
   glViewport(vx, vy, vw, vh);
   float lx = (int16)(link_x_coord - BG2HOFS_copy) + g_zenv.ppu->extraLeftRight + 8 - g_w * 0.5f;
-  float lz = (int16)(link_y_coord - BG2VOFS_copy) + 16 - g_h * 0.5f;
-  float focus = sqrtf(lx * lx + cam.eye[1] * cam.eye[1] + (lz - cam.eye[2]) * (lz - cam.eye[2]));
+  float lz = (int16)(link_y_coord - BG2VOFS_copy) + 16 - g_h * 0.5f + g_cam_level;
+  float ly = cam.eye[1] - g_cam_level;
+  float focus = sqrtf(lx * lx + ly * ly + (lz - cam.eye[2]) * (lz - cam.eye[2]));
   glUseProgram(g_prog_post);
   glUniform1f(glGetUniformLocation(g_prog_post, "uNear"), cam.near_z);
   glUniform1f(glGetUniformLocation(g_prog_post, "uFar"), cam.far_z);
   glUniform1f(glGetUniformLocation(g_prog_post, "uFocus"), focus);
+  glUniform1f(glGetUniformLocation(g_prog_post, "uSharp"), g_h * 0.2f);  // sharp zone around Link
   glUniform1f(glGetUniformLocation(g_prog_post, "uFocusRange"), g_h * 0.6f);
-  glUniform1f(glGetUniformLocation(g_prog_post, "uBlurMax"), g_config.depth_of_field ? 2.5f * vh / g_h : 0.0f);
+  glUniform1f(glGetUniformLocation(g_prog_post, "uBlurMax"), 3.0f * IntMin(g_config.depth_of_field, 100) / 100 * vh / g_h);
   Bind(g_prog_post, "uScene", 0, g_fbo_color);
   Bind(g_prog_post, "uDepth", 1, g_fbo_depth);
   glBindVertexArray(g_quad_vao);

@@ -369,7 +369,8 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
       g_config.tilt_25d = (uint8)strtol(value, (char**)NULL, 10);
       return true;
     } else if (StringEqualsNoCase(key, "DepthOfField")) {
-      return ParseBool(value, &g_config.depth_of_field);
+      g_config.depth_of_field = (uint8)strtol(value, (char**)NULL, 10);
+      return true;
     } else if (StringEqualsNoCase(key, "LinearFiltering")) {
       return ParseBool(value, &g_config.linear_filtering);
     } else if (StringEqualsNoCase(key, "NoSpriteLimits")) {

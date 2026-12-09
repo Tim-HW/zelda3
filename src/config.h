@@ -58,7 +58,7 @@ typedef struct Config {
   bool linear_filtering;
   uint8 output_method;
   uint8 tilt_25d;
-  bool depth_of_field;
+  uint8 depth_of_field;  // 0-100
   uint16 audio_freq;
   uint8 audio_channels;
   uint16 audio_samples;
