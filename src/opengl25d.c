@@ -805,6 +805,17 @@ static void CollectLights(Lights *l) {
     if (dung_want_lights_out && link_item_torch)  // the lamp lights up dark rooms around Link
       AddLight(l, link_x_coord + 8, link_y_coord + 12, 20, 0.5f, 0.4f, 0.25f, 80);
   }
+  for (int k = 0; k < 16; k++) {  // enemy fire and sparks
+    if (!sprite_state[k])
+      continue;
+    int type = sprite_type[k], wx = sprite_x_lo[k] | sprite_x_hi[k] << 8, wy = sprite_y_lo[k] | sprite_y_hi[k] << 8;
+    if (type == 0x70 || type == 0x80 || type == 0x87)  // King Helmasaur fireball, fire snake, Kodongo fire
+      AddLight(l, wx + 8, wy + 8, 8, 1.0f, 0.5f, 0.15f, 64);
+    else if (type == 0x7e || type == 0x7f)  // firebars: light at the pivot, reaching along the bar
+      AddLight(l, wx + 8, wy + 8, 8, 1.0f, 0.5f, 0.15f, 112);
+    else if (type == 0x5b || type == 0x5c)  // sparks
+      AddLight(l, wx + 8, wy + 8, 6, 0.4f, 0.6f, 1.0f, 48);
+  }
   for (int k = 0; k < 10; k++) {
     int type = ancilla_type[k], wx = ancilla_x_lo[k] | ancilla_x_hi[k] << 8, wy = ancilla_y_lo[k] | ancilla_y_hi[k] << 8;
     if (type == 0x02 || type == 0x2f || type == 0x32 || type == 0x34)  // fire rod, lamp flame, fireballs, fire
