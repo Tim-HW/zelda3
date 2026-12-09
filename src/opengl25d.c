@@ -1,6 +1,6 @@
 // 2.5D output method: draws the PPU's frame as a tilted, lit diorama.
 // Terrain = the background without sprites, displaced by heights derived from the game's tile
-// attributes. Sprites = upright quads facing the camera. BG3 (HUD/text) is drawn flat on top.
+// attributes. Sprites = upright quads facing the camera. BG3 (HUD/text) stays flat, composited in the post pass.
 // Reads PPU state and game RAM only; never writes game state.
 #include "third_party/gl_core/gl_core_3_1.h"
 #include <SDL.h>
@@ -51,8 +51,8 @@ static uint8 *g_pixels, *g_bg_only, *g_layer;
 static int16 *g_height;  // per tile: height at top/bottom edge, shift at top/bottom edge
 static int g_w, g_h, g_alloc_w, g_alloc_h, g_tw, g_th;  // g_tw/g_th: height grid incl. margin
 static float g_frac_x, g_frac_y;
-static GLuint g_prog_terrain, g_prog_sprite, g_prog_overlay, g_prog_post;
-static GLuint g_tex_color, g_tex_bg, g_tex_layer, g_tex_height, g_tex_attr;
+static GLuint g_prog_terrain, g_prog_sprite, g_prog_post;
+static GLuint g_tex_color, g_tex_bg, g_tex_layer, g_tex_height, g_tex_attr, g_tex_flat;
 static GLuint g_fbo, g_fbo_color, g_fbo_depth;
 static int g_fbo_w, g_fbo_h;
 static GLuint g_mesh_vao, g_mesh_vbo, g_mesh_ibo, g_mesh_count;
@@ -432,7 +432,7 @@ static const char kSpriteVs[] = CODE(
   }
 );
 
-// Shared by sprites and the HUD overlay: show only pixels whose winning layer is uLayerId.
+// Sprites: show only pixels whose winning layer is uLayerId.
 static const char kMaskedFs[] = "#version 330 core\n" LIGHTS_GLSL GLSL(
   in vec2 vUv;
   in vec3 vPos;
@@ -454,10 +454,8 @@ static const char kMaskedFs[] = "#version 330 core\n" LIGHTS_GLSL GLSL(
 static const char kFullscreenVs[] = CODE(
   layout(location = 0) in vec2 aPos;
   out vec2 vUv;
-  out vec3 vPos;
   void main() {
     vUv = vec2(aPos.x * 0.5 + 0.5, 0.5 - aPos.y * 0.5);  // game textures are top-down
-    vPos = vec3(0.0);
     gl_Position = vec4(aPos, 0.0, 1.0);
   }
 );
@@ -466,7 +464,9 @@ static const char kFullscreenVs[] = CODE(
 static const char kPostFs[] = CODE(
   in vec2 vUv;
   uniform sampler2D uScene, uDepth;
-  uniform float uNear, uFar, uFocus, uSharp, uFocusRange, uBlurMax;
+  uniform sampler2D uFlat, uColor;  // flat frame now; game frame of the scene (may be older)
+  uniform usampler2D uLayer;
+  uniform float uNear, uFar, uFocus, uSharp, uFocusRange, uBlurMax, uMix;
   out vec4 FragColor;
   float Linear(vec2 uv) {
     float z = texture(uDepth, uv).r * 2.0 - 1.0;
@@ -487,7 +487,11 @@ static const char kPostFs[] = CODE(
     col = pow(col, vec3(0.95)) * vec3(1.05, 1.0, 0.93);
     vec2 v = vUv - 0.5;
     col *= 1.0 - 0.6 * dot(v, v);
-    FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+    // HUD and text (BG3) stay flat and unblurred.
+    if (texelFetch(uLayer, ivec2(vUv * vec2(textureSize(uLayer, 0))), 0).r == HUD_LAYER)
+      col = texture(uColor, vUv).rgb;
+    col = mix(texture(uFlat, vUv).rgb, clamp(col, 0.0, 1.0), smoothstep(0.0, 1.0, uMix));
+    FragColor = vec4(col, 1.0);
   }
 );
 
@@ -518,13 +522,15 @@ static bool Init(SDL_Window *window) {
            kMargin, kExtend, kBackground[0], kBackground[1], kBackground[2], strchr(kTerrainFs, '\n') + 1);
   g_prog_terrain = Compile(vs, fs);
   g_prog_sprite = Compile(kSpriteVs, kMaskedFs);
-  g_prog_overlay = Compile(kFullscreenVs, kMaskedFs);  // uNumLights stays 0: HUD is unlit
-  g_prog_post = Compile(kFullscreenVs, kPostFs);
+  char post[sizeof(kPostFs) + 64];
+  snprintf(post, sizeof(post), "#version 330 core\n#define HUD_LAYER %du\n%s", kLayerBg3, strchr(kPostFs, '\n') + 1);
+  g_prog_post = Compile(kFullscreenVs, post);
   g_tex_color = NewTexture();
   g_tex_bg = NewTexture();
   g_tex_layer = NewTexture();
   g_tex_height = NewTexture();
   g_tex_attr = NewTexture();
+  g_tex_flat = NewTexture();
   g_fbo_color = NewTexture();
   g_fbo_depth = NewTexture();
   glGenFramebuffers(1, &g_fbo);
@@ -780,8 +786,11 @@ static void DrawSprites(Camera *cam, const Lights *lights, const Rect *rects, in
   glDepthFunc(GL_LESS);
 }
 
+static float g_mix;  // 0 = flat, 1 = 2.5D; eases between them so switching doesn't snap
+
 static void EndDraw() {
-  if (!g_use_3d) {
+  g_mix = g_use_3d ? fminf(g_mix + 1 / 15.0f, 1) : fmaxf(g_mix - 1 / 15.0f, 0);  // 1/4 s
+  if (!g_use_3d && (g_mix == 0 || !g_fbo_w)) {
     g_flat.EndDraw();
     return;
   }
@@ -797,55 +806,72 @@ static void EndDraw() {
   int vx = (dw - vw) >> 1, vy = (dh - vh) >> 1;
 
   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-  Upload(g_tex_color, GL_RGBA, g_w, g_h, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, g_pixels);
-  Upload(g_tex_bg, GL_RGBA, g_w, g_h, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, g_bg_only);
-  Upload(g_tex_layer, GL_R8UI, g_w, g_h, GL_RED_INTEGER, GL_UNSIGNED_BYTE, g_layer);
-  Upload(g_tex_height, GL_RGBA16I, g_tw, g_th, GL_RGBA_INTEGER, GL_SHORT, g_height);
-  Upload(g_tex_attr, GL_R8UI, g_tw, g_th, GL_RED_INTEGER, GL_UNSIGNED_BYTE, g_grid_attr);
+  // Leaving 2.5D there is no new scene: fade from the last one, whose textures and post uniforms
+  // stay as they were. The live frame goes to its own texture.
+  GLuint flat = g_use_3d ? g_tex_color : g_tex_flat;
+  Upload(flat, GL_RGBA, g_w, g_h, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, g_pixels);
+  if (g_use_3d) {
+    Upload(g_tex_bg, GL_RGBA, g_w, g_h, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, g_bg_only);
+    Upload(g_tex_layer, GL_R8UI, g_w, g_h, GL_RED_INTEGER, GL_UNSIGNED_BYTE, g_layer);
+    Upload(g_tex_height, GL_RGBA16I, g_tw, g_th, GL_RGBA_INTEGER, GL_SHORT, g_height);
+    Upload(g_tex_attr, GL_R8UI, g_tw, g_th, GL_RED_INTEGER, GL_UNSIGNED_BYTE, g_grid_attr);
 
-  if (vw != g_fbo_w || vh != g_fbo_h) {
-    g_fbo_w = vw, g_fbo_h = vh;
-    Upload(g_fbo_color, GL_RGBA8, vw, vh, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-    Upload(g_fbo_depth, GL_DEPTH_COMPONENT24, vw, vh, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL);
+    if (vw != g_fbo_w || vh != g_fbo_h) {
+      g_fbo_w = vw, g_fbo_h = vh;
+      Upload(g_fbo_color, GL_RGBA8, vw, vh, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+      Upload(g_fbo_depth, GL_DEPTH_COMPONENT24, vw, vh, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL);
+      glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
+      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_fbo_color, 0);
+      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, g_fbo_depth, 0);
+      if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+        Die("2.5D framebuffer incomplete");
+    }
+
+    Camera cam;
+    SetupCamera(&cam, (float)g_w / g_h);
+
+    // Scene into the FBO.
     glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_fbo_color, 0);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, g_fbo_depth, 0);
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
-      Die("2.5D framebuffer incomplete");
+    glViewport(0, 0, vw, vh);
+    glClearColor(kBackground[0], kBackground[1], kBackground[2], 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+    glUseProgram(g_prog_terrain);
+    glUniformMatrix4fv(glGetUniformLocation(g_prog_terrain, "uMvp"), 1, GL_FALSE, cam.mvp);
+    glUniform2f(glGetUniformLocation(g_prog_terrain, "uFrac"), g_frac_x, g_frac_y);
+    glUniform2f(glGetUniformLocation(g_prog_terrain, "uScreen"), (float)g_w, (float)g_h);
+    static uint32 frames;
+    glUniform2f(glGetUniformLocation(g_prog_terrain, "uScroll"), (float)g_scroll_x, (float)g_scroll_y);
+    glUniform1f(glGetUniformLocation(g_prog_terrain, "uTime"), (float)(frames++ / 60.0));
+    glUniform1f(glGetUniformLocation(g_prog_terrain, "uAmbient"), player_is_indoors ? 0.55f : 0.7f);
+    Bind(g_prog_terrain, "uColor", 0, g_tex_bg);
+    Bind(g_prog_terrain, "uFull", 2, g_tex_color);
+    Bind(g_prog_terrain, "uLayer", 3, g_tex_layer);
+    Bind(g_prog_terrain, "uHeight", 1, g_tex_height);
+    Bind(g_prog_terrain, "uAttr", 4, g_tex_attr);
+    Lights lights;
+    CollectLights(&lights);
+    SetLights(g_prog_terrain, &lights);
+    Rect rects[kMaxQuads];
+    int nrects = CollectSpriteRects(rects);
+    SetBlobShadows(g_prog_terrain, rects, nrects);
+    glBindVertexArray(g_mesh_vao);
+    glDrawElements(GL_TRIANGLES, g_mesh_count, GL_UNSIGNED_INT, 0);
+    DrawSprites(&cam, &lights, rects, nrects);
+    glDisable(GL_DEPTH_TEST);
+
+    float lx = (int16)(link_x_coord - BG2HOFS_copy) + g_zenv.ppu->extraLeftRight + 8 - g_w * 0.5f;
+    float lz = (int16)(link_y_coord - BG2VOFS_copy) + 16 - g_h * 0.5f + g_cam_level;
+    float ly = cam.eye[1] - g_cam_level;
+    float focus = sqrtf(lx * lx + ly * ly + (lz - cam.eye[2]) * (lz - cam.eye[2]));
+    glUseProgram(g_prog_post);
+    glUniform1f(glGetUniformLocation(g_prog_post, "uNear"), cam.near_z);
+    glUniform1f(glGetUniformLocation(g_prog_post, "uFar"), cam.far_z);
+    glUniform1f(glGetUniformLocation(g_prog_post, "uFocus"), focus);
+    glUniform1f(glGetUniformLocation(g_prog_post, "uSharp"), g_h * 0.2f);  // sharp zone around Link
+    glUniform1f(glGetUniformLocation(g_prog_post, "uFocusRange"), g_h * 0.6f);
+    glUniform1f(glGetUniformLocation(g_prog_post, "uBlurMax"), 3.0f * IntMin(g_config.depth_of_field, 100) / 100 * vh / g_h);
   }
-
-  Camera cam;
-  SetupCamera(&cam, (float)g_w / g_h);
-
-  // Scene into the FBO.
-  glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
-  glViewport(0, 0, vw, vh);
-  glClearColor(kBackground[0], kBackground[1], kBackground[2], 1.0f);
-  glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-  glEnable(GL_DEPTH_TEST);
-  glUseProgram(g_prog_terrain);
-  glUniformMatrix4fv(glGetUniformLocation(g_prog_terrain, "uMvp"), 1, GL_FALSE, cam.mvp);
-  glUniform2f(glGetUniformLocation(g_prog_terrain, "uFrac"), g_frac_x, g_frac_y);
-  glUniform2f(glGetUniformLocation(g_prog_terrain, "uScreen"), (float)g_w, (float)g_h);
-  static uint32 frames;
-  glUniform2f(glGetUniformLocation(g_prog_terrain, "uScroll"), (float)g_scroll_x, (float)g_scroll_y);
-  glUniform1f(glGetUniformLocation(g_prog_terrain, "uTime"), (float)(frames++ / 60.0));
-  glUniform1f(glGetUniformLocation(g_prog_terrain, "uAmbient"), player_is_indoors ? 0.55f : 0.7f);
-  Bind(g_prog_terrain, "uColor", 0, g_tex_bg);
-  Bind(g_prog_terrain, "uFull", 2, g_tex_color);
-  Bind(g_prog_terrain, "uLayer", 3, g_tex_layer);
-  Bind(g_prog_terrain, "uHeight", 1, g_tex_height);
-  Bind(g_prog_terrain, "uAttr", 4, g_tex_attr);
-  Lights lights;
-  CollectLights(&lights);
-  SetLights(g_prog_terrain, &lights);
-  Rect rects[kMaxQuads];
-  int nrects = CollectSpriteRects(rects);
-  SetBlobShadows(g_prog_terrain, rects, nrects);
-  glBindVertexArray(g_mesh_vao);
-  glDrawElements(GL_TRIANGLES, g_mesh_count, GL_UNSIGNED_INT, 0);
-  DrawSprites(&cam, &lights, rects, nrects);
-  glDisable(GL_DEPTH_TEST);
 
   // Post-process to the window.
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -853,27 +879,14 @@ static void EndDraw() {
   glClearColor(0, 0, 0, 1);
   glClear(GL_COLOR_BUFFER_BIT);
   glViewport(vx, vy, vw, vh);
-  float lx = (int16)(link_x_coord - BG2HOFS_copy) + g_zenv.ppu->extraLeftRight + 8 - g_w * 0.5f;
-  float lz = (int16)(link_y_coord - BG2VOFS_copy) + 16 - g_h * 0.5f + g_cam_level;
-  float ly = cam.eye[1] - g_cam_level;
-  float focus = sqrtf(lx * lx + ly * ly + (lz - cam.eye[2]) * (lz - cam.eye[2]));
   glUseProgram(g_prog_post);
-  glUniform1f(glGetUniformLocation(g_prog_post, "uNear"), cam.near_z);
-  glUniform1f(glGetUniformLocation(g_prog_post, "uFar"), cam.far_z);
-  glUniform1f(glGetUniformLocation(g_prog_post, "uFocus"), focus);
-  glUniform1f(glGetUniformLocation(g_prog_post, "uSharp"), g_h * 0.2f);  // sharp zone around Link
-  glUniform1f(glGetUniformLocation(g_prog_post, "uFocusRange"), g_h * 0.6f);
-  glUniform1f(glGetUniformLocation(g_prog_post, "uBlurMax"), 3.0f * IntMin(g_config.depth_of_field, 100) / 100 * vh / g_h);
+  glUniform1f(glGetUniformLocation(g_prog_post, "uMix"), g_mix);
+  Bind(g_prog_post, "uFlat", 2, flat);
+  Bind(g_prog_post, "uColor", 3, g_tex_color);
+  Bind(g_prog_post, "uLayer", 4, g_tex_layer);
   Bind(g_prog_post, "uScene", 0, g_fbo_color);
   Bind(g_prog_post, "uDepth", 1, g_fbo_depth);
   glBindVertexArray(g_quad_vao);
-  glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-
-  // HUD and text (BG3) flat on top, unblurred.
-  glUseProgram(g_prog_overlay);
-  Bind(g_prog_overlay, "uColor", 0, g_tex_color);
-  Bind(g_prog_overlay, "uLayer", 1, g_tex_layer);
-  glUniform1ui(glGetUniformLocation(g_prog_overlay, "uLayerId"), kLayerBg3);
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
   glBindVertexArray(0);
