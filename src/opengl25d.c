@@ -52,7 +52,7 @@ static int16 *g_height;  // per tile: height at top/bottom edge, shift at top/bo
 static int g_w, g_h, g_alloc_w, g_alloc_h, g_tw, g_th;  // g_tw/g_th: height grid incl. margin
 static float g_frac_x, g_frac_y;
 static GLuint g_prog_terrain, g_prog_sprite, g_prog_overlay, g_prog_post;
-static GLuint g_tex_color, g_tex_bg, g_tex_layer, g_tex_height;
+static GLuint g_tex_color, g_tex_bg, g_tex_layer, g_tex_height, g_tex_attr;
 static GLuint g_fbo, g_fbo_color, g_fbo_depth;
 static int g_fbo_w, g_fbo_h;
 static GLuint g_mesh_vao, g_mesh_vbo, g_mesh_ibo, g_mesh_count;
@@ -178,11 +178,14 @@ static void SolveLevels(int regions, int nedges) {
   }
 }
 
+static int g_scroll_x, g_scroll_y;
+
 static void BuildHeightMap() {
   int wx0 = (int16)BG2HOFS_copy - g_zenv.ppu->extraLeftRight, wy0 = (int16)BG2VOFS_copy;
   int tx0 = wx0 >> 3, ty0 = wy0 >> 3;  // arithmetic shift = floor
   g_frac_x = (float)(wx0 - tx0 * 8);
   g_frac_y = (float)(wy0 - ty0 * 8);
+  g_scroll_x = wx0, g_scroll_y = wy0;
   int gw = g_tw, gh = g_th;
   if (gw * gh > kGridMax)
     Die("2.5D height grid too small");
@@ -377,8 +380,9 @@ static const char kTerrainFs[] = "#version 330 core\n" LIGHTS_GLSL GLSL(
   in vec2 vUv;
   in vec3 vPos;
   uniform sampler2D uColor, uFull;
-  uniform usampler2D uLayer;
-  uniform float uAmbient;
+  uniform usampler2D uLayer, uAttr;
+  uniform vec2 uFrac, uScreen, uScroll;
+  uniform float uAmbient, uTime;
   uniform int uNumBlobs;
   uniform vec4 uBlobs[32];  // ground ellipses: center x, z, radius x, z
   out vec4 FragColor;
@@ -393,12 +397,25 @@ static const char kTerrainFs[] = "#version 330 core\n" LIGHTS_GLSL GLSL(
     // The game's own shadows lie on the ground: take those pixels from the full frame.
     ivec2 size = textureSize(uLayer, 0);
     bool shadow = texelFetch(uLayer, clamp(ivec2(vUv * vec2(size)), ivec2(0), size - 1), 0).r == 7u;
-    vec3 tex = shadow ? texture(uFull, vUv).rgb : texture(uColor, vUv).rgb;
+    // Water (deep 0x08, shallow 0x09): sub-pixel refraction wobble and drifting glints,
+    // anchored to world pixels so they don't slide when the camera scrolls.
+    vec2 pixel = vUv * uScreen, uv = vUv;
+    ivec2 tile = clamp(ivec2(floor((pixel + uFrac) / 8.0)) + MARGIN, ivec2(0), textureSize(uAttr, 0) - 1);
+    uint attr = texelFetch(uAttr, tile, 0).r;
+    float glint = 0.0;
+    if (!shadow && (attr == 8u || attr == 9u)) {
+      vec2 w = pixel + uScroll;
+      uv += vec2(sin(w.y * 0.35 + uTime * 2.0), sin(w.x * 0.3 + uTime * 1.6)) * 0.6 / uScreen;
+      float c = sin(w.x * 0.21 + w.y * 0.13 + uTime * 1.3) * sin(w.y * 0.27 - w.x * 0.11 - uTime * 1.1)
+              + 0.5 * sin(w.x * 0.07 - w.y * 0.19 + uTime * 0.7);  // third wave breaks up the lattice
+      glint = pow(max(c / 1.5, 0.0), 4.0) * (attr == 8u ? 0.35 : 0.2);
+    }
+    vec3 tex = shadow ? texture(uFull, vUv).rgb : texture(uColor, uv).rgb;
     for (int i = 0; i < uNumBlobs; i++) {
       vec2 d = (vPos.xz - uBlobs[i].xy) / uBlobs[i].zw;
       light *= 1.0 - 0.4 * smoothstep(1.0, 0.3, length(d));
     }
-    FragColor = vec4(mix(tex * light, BACKGROUND, fog), 1.0);
+    FragColor = vec4(mix((tex + glint * vec3(0.9, 0.95, 1.0)) * light, BACKGROUND, fog), 1.0);
   }
 );
 
@@ -494,11 +511,11 @@ static bool Init(SDL_Window *window) {
   static const uint16 kShadowChars[] = { 0x28, 0x38, 0x6c, 0x6e, 0x7e };
   for (size_t i = 0; i < countof(kShadowChars); i++)
     g_obj_tags[kShadowChars[i]] = 1;
-  char vs[sizeof(kTerrainVs) + 64], fs[sizeof(kTerrainFs) + 96];
+  char vs[sizeof(kTerrainVs) + 64], fs[sizeof(kTerrainFs) + 160];
   snprintf(vs, sizeof(vs), "#version 330 core\n#define MARGIN %d\n#define EXTEND %d.0\n%s",
            kMargin, kExtend, strchr(kTerrainVs, '\n') + 1);
-  snprintf(fs, sizeof(fs), "#version 330 core\n#define EXTEND %d.0\n#define BACKGROUND vec3(%f, %f, %f)\n%s",
-           kExtend, kBackground[0], kBackground[1], kBackground[2], strchr(kTerrainFs, '\n') + 1);
+  snprintf(fs, sizeof(fs), "#version 330 core\n#define MARGIN %d\n#define EXTEND %d.0\n#define BACKGROUND vec3(%f, %f, %f)\n%s",
+           kMargin, kExtend, kBackground[0], kBackground[1], kBackground[2], strchr(kTerrainFs, '\n') + 1);
   g_prog_terrain = Compile(vs, fs);
   g_prog_sprite = Compile(kSpriteVs, kMaskedFs);
   g_prog_overlay = Compile(kFullscreenVs, kMaskedFs);  // uNumLights stays 0: HUD is unlit
@@ -507,6 +524,7 @@ static bool Init(SDL_Window *window) {
   g_tex_bg = NewTexture();
   g_tex_layer = NewTexture();
   g_tex_height = NewTexture();
+  g_tex_attr = NewTexture();
   g_fbo_color = NewTexture();
   g_fbo_depth = NewTexture();
   glGenFramebuffers(1, &g_fbo);
@@ -783,6 +801,7 @@ static void EndDraw() {
   Upload(g_tex_bg, GL_RGBA, g_w, g_h, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, g_bg_only);
   Upload(g_tex_layer, GL_R8UI, g_w, g_h, GL_RED_INTEGER, GL_UNSIGNED_BYTE, g_layer);
   Upload(g_tex_height, GL_RGBA16I, g_tw, g_th, GL_RGBA_INTEGER, GL_SHORT, g_height);
+  Upload(g_tex_attr, GL_R8UI, g_tw, g_th, GL_RED_INTEGER, GL_UNSIGNED_BYTE, g_grid_attr);
 
   if (vw != g_fbo_w || vh != g_fbo_h) {
     g_fbo_w = vw, g_fbo_h = vh;
@@ -808,11 +827,15 @@ static void EndDraw() {
   glUniformMatrix4fv(glGetUniformLocation(g_prog_terrain, "uMvp"), 1, GL_FALSE, cam.mvp);
   glUniform2f(glGetUniformLocation(g_prog_terrain, "uFrac"), g_frac_x, g_frac_y);
   glUniform2f(glGetUniformLocation(g_prog_terrain, "uScreen"), (float)g_w, (float)g_h);
+  static uint32 frames;
+  glUniform2f(glGetUniformLocation(g_prog_terrain, "uScroll"), (float)g_scroll_x, (float)g_scroll_y);
+  glUniform1f(glGetUniformLocation(g_prog_terrain, "uTime"), (float)(frames++ / 60.0));
   glUniform1f(glGetUniformLocation(g_prog_terrain, "uAmbient"), player_is_indoors ? 0.55f : 0.7f);
   Bind(g_prog_terrain, "uColor", 0, g_tex_bg);
   Bind(g_prog_terrain, "uFull", 2, g_tex_color);
   Bind(g_prog_terrain, "uLayer", 3, g_tex_layer);
   Bind(g_prog_terrain, "uHeight", 1, g_tex_height);
+  Bind(g_prog_terrain, "uAttr", 4, g_tex_attr);
   Lights lights;
   CollectLights(&lights);
   SetLights(g_prog_terrain, &lights);
