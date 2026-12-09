@@ -39,8 +39,8 @@ static const uint16 kDefaultKbdControls[kKeys_Total] = {
   _(SDLK_w), _(SDLK_o), S(SDLK_w), C(SDLK_e),
   // ClearKeyLog, StopReplay, Fullscreen, Reset, Pause, PauseDimmed, Turbo, ReplayTurbo, WindowBigger, WindowSmaller, DisplayPerf, ToggleRenderer
   _(SDLK_k), _(SDLK_l), A(SDLK_RETURN), C(SDLK_r), S(SDLK_p), _(SDLK_p), _(SDLK_TAB), _(SDLK_t), N, N, _(SDLK_f), _(SDLK_r),
-  // VolumeUp, VolumeDown, Toggle25D, Tilt25D
-  N, N, _(SDLK_g), S(SDLK_g),
+  // VolumeUp, VolumeDown, Toggle25D, Tilt25D, Blur25D
+  N, N, _(SDLK_g), S(SDLK_g), C(SDLK_g),
 };
 #undef _
 #undef A
@@ -60,7 +60,7 @@ static const KeyNameId kKeyNameId[] = {
   M(Controls), M(Load), M(Save), M(Replay), M(LoadRef), M(ReplayRef),
   S(CheatLife), S(CheatKeys), S(CheatEquipment), S(CheatWalkThroughWalls),
   S(ClearKeyLog), S(StopReplay), S(Fullscreen), S(Reset),
-  S(Pause), S(PauseDimmed), S(Turbo), S(ReplayTurbo), S(WindowBigger), S(WindowSmaller), S(VolumeUp), S(VolumeDown), S(DisplayPerf), S(ToggleRenderer), S(Toggle25D), S(Tilt25D),
+  S(Pause), S(PauseDimmed), S(Turbo), S(ReplayTurbo), S(WindowBigger), S(WindowSmaller), S(VolumeUp), S(VolumeDown), S(DisplayPerf), S(ToggleRenderer), S(Toggle25D), S(Tilt25D), S(Blur25D),
 };
 #undef S
 #undef M
@@ -525,14 +525,59 @@ static bool ParseOneConfigFile(const char *filename, int depth) {
   return true;
 }
 
+static const char *g_config_file;  // the file the settings were read from
+
 void ParseConfigFile(const char *filename) {
   g_config.msuvolume = 100;  // default msu volume, 100%
 
   if (filename != NULL || !ParseOneConfigFile("zelda3.user.ini", 0)) {
     if (filename == NULL)
       filename = "zelda3.ini";
-    if (!ParseOneConfigFile(filename, 0))
+    if (ParseOneConfigFile(filename, 0))
+      g_config_file = filename;
+    else
       fprintf(stderr, "Warning: Unable to read config file %s\n", filename);
+  } else {
+    g_config_file = "zelda3.user.ini";
   }
   RegisterDefaultKeys();
+}
+
+// Rewrites the "key = ..." line in the config file the settings came from, keeping everything
+// else. Writes a temporary file and renames it over the original, so a failed write can't leave
+// a broken config. Returns false if the file or the line isn't there.
+bool SaveConfigValue(const char *key, int value) {
+  size_t length;
+  char *data = g_config_file ? (char *)ReadWholeFile(g_config_file, &length) : NULL, *line = data;
+  if (!data)
+    return false;
+  for (; line < data + length; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : data + length) {
+    const char *p = line;
+    while (*p == ' ' || *p == '\t') p++;
+    if (!(p = StringStartsWithNoCase(p, key)))
+      continue;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p == '=')
+      break;
+  }
+  bool ok = false;
+  if (line < data + length) {
+    char *end = line + strcspn(line, "\r\n"), tmp[1024];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", g_config_file);
+    FILE *f = fopen(tmp, "wb");
+    if (f) {
+      ok = fwrite(data, 1, line - data, f) == (size_t)(line - data) &&
+           fprintf(f, "%s = %d", key, value) > 0 &&
+           fwrite(end, 1, data + length - end, f) == (size_t)(data + length - end);
+      ok = (fclose(f) == 0) && ok;
+      if (ok && rename(tmp, g_config_file) != 0) {  // Windows won't rename over an existing file
+        remove(g_config_file);
+        ok = rename(tmp, g_config_file) == 0;
+      }
+      if (!ok)
+        remove(tmp);
+    }
+  }
+  free(data);
+  return ok;
 }

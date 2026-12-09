@@ -1051,12 +1051,26 @@ void OpenGL25DRenderer_Toggle() {
 }
 
 // Steps the tilt through 15, 25, ... 55 degrees, wrapping around; the camera eases to it.
+// Both settings are saved back to the config file.
 void OpenGL25DRenderer_CycleTilt() {
   float deg = g_tilt_goal * 180.0f / 3.14159265f;
   int next = 15;
   while (next <= 55 && next <= deg + 0.5f)
     next += 10;
-  g_tilt_goal = (next > 55 ? 15 : next) * 3.14159265f / 180.0f;
+  next = next > 55 ? 15 : next;
+  g_tilt_goal = next * 3.14159265f / 180.0f;
+  g_config.tilt_25d = (uint8)next;
+  SaveConfigValue("Tilt", next);
+}
+
+// Steps the depth-of-field blur through 0, 20, 40, 70, 100, wrapping around.
+void OpenGL25DRenderer_CycleBlur() {
+  static const uint8 kSteps[] = { 0, 20, 40, 70, 100 };
+  size_t i = 0;
+  while (i < countof(kSteps) && kSteps[i] <= g_config.depth_of_field)
+    i++;
+  g_config.depth_of_field = kSteps[i < countof(kSteps) ? i : 0];
+  SaveConfigValue("DepthOfField", g_config.depth_of_field);
 }
 
 void OpenGL25DRenderer_Create(struct RendererFuncs *funcs) {

@@ -278,6 +278,7 @@ void OpenGLRenderer_Create(struct RendererFuncs *funcs, bool use_opengl_es);
 void OpenGL25DRenderer_Create(struct RendererFuncs *funcs);
 void OpenGL25DRenderer_Toggle();
 void OpenGL25DRenderer_CycleTilt();
+void OpenGL25DRenderer_CycleBlur();
 
 #undef main
 int main(int argc, char** argv) {
@@ -651,6 +652,7 @@ static void HandleCommand_Locked(uint32 j, bool pressed) {
     case kKeys_ToggleRenderer: g_ppu_render_flags ^= kPpuRenderFlags_NewRenderer; break;
     case kKeys_Toggle25D: OpenGL25DRenderer_Toggle(); break;
     case kKeys_Tilt25D: OpenGL25DRenderer_CycleTilt(); break;
+    case kKeys_Blur25D: OpenGL25DRenderer_CycleBlur(); break;
     case kKeys_VolumeUp:
     case kKeys_VolumeDown: HandleVolumeAdjustment(j == kKeys_VolumeUp ? 1 : -1); break;
     default: assert(0);

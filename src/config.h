@@ -36,6 +36,7 @@ enum {
   kKeys_VolumeDown,
   kKeys_Toggle25D,
   kKeys_Tilt25D,
+  kKeys_Blur25D,
   kKeys_Total,
 };
 
@@ -111,5 +112,6 @@ enum {
 extern Config g_config;
 
 void ParseConfigFile(const char *filename);
+bool SaveConfigValue(const char *key, int value);
 int FindCmdForSdlKey(SDL_Keycode code, SDL_Keymod mod);
 int FindCmdForGamepadButton(int button, uint32 modifiers);
