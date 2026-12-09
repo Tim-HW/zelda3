@@ -57,6 +57,9 @@ struct Ppu {
   // bgOnlyBuffer gets the main screen drawn without OBJ and BG3.
   uint8_t *layerBuffer;
   uint8_t *bgOnlyBuffer;
+  // Optional, 512 entries indexed by OAM char (with name table bit). Pixels from a sprite whose
+  // char has a non-zero tag get layer id 7 in layerBuffer instead of 4.
+  const uint8_t *objCharTag;
   uint8_t extraLeftCur, extraRightCur, extraLeftRight, extraBottomCur;
   float mode7PerspectiveLow, mode7PerspectiveHigh;
 
@@ -129,6 +132,7 @@ struct Ppu {
   uint32_t colorMapRgb[256];
   PpuPixelPrioBufs bgBuffers[2];
   PpuPixelPrioBufs objBuffer;
+  uint8_t objTagBuffer[kPpuXPixels];
   uint16_t vram[0x8000];
 };
 

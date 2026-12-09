@@ -19,7 +19,7 @@
 #define CODE(...) "#version 330 core\n" #__VA_ARGS__
 #define GLSL(...) #__VA_ARGS__
 
-enum { kMaxLights = 16 };
+enum { kMaxLights = 16, kMaxBlobs = 32 };
 // Point lights (torches, fire): warm glow that fades out at the light's radius.
 #define LIGHTS_GLSL GLSL( \
   uniform int uNumLights; \
@@ -38,7 +38,11 @@ enum { kMaxLights = 16 };
 
 void OpenGLRenderer_Create(struct RendererFuncs *funcs, bool use_opengl_es);
 
-enum { kLayerBg3 = 2, kLayerObj = 4, kMaxQuads = 128 };
+enum { kLayerBg3 = 2, kLayerObj = 4, kLayerShadow = 7, kMaxQuads = 128 };
+
+// OAM chars of the game's shadow sprites (sprites: 0x6c large, 0x38 small; Link: 0x6c, 0x28 when
+// in the air, 0x6e/0x7e). The PPU tags their pixels, so they lie flat instead of standing up.
+static uint8 g_obj_tags[512];
 
 static struct RendererFuncs g_flat;
 static SDL_Window *g_window;
@@ -372,8 +376,11 @@ static const char kTerrainVs[] = CODE(
 static const char kTerrainFs[] = "#version 330 core\n" LIGHTS_GLSL GLSL(
   in vec2 vUv;
   in vec3 vPos;
-  uniform sampler2D uColor;
+  uniform sampler2D uColor, uFull;
+  uniform usampler2D uLayer;
   uniform float uAmbient;
+  uniform int uNumBlobs;
+  uniform vec4 uBlobs[32];  // ground ellipses: center x, z, radius x, z
   out vec4 FragColor;
   void main() {
     // Past the screen edge: reuse the edge pixels and fade into the background.
@@ -383,7 +390,15 @@ static const char kTerrainFs[] = "#version 330 core\n" LIGHTS_GLSL GLSL(
     vec3 L = normalize(vec3(-0.4, 1.0, 0.6));
     float shade = clamp(dot(n, L) / L.y, 0.0, 1.2);
     vec3 light = mix(uAmbient, 1.0, shade) + PointLights(vPos, n);
-    FragColor = vec4(mix(texture(uColor, vUv).rgb * light, BACKGROUND, fog), 1.0);
+    // The game's own shadows lie on the ground: take those pixels from the full frame.
+    ivec2 size = textureSize(uLayer, 0);
+    bool shadow = texelFetch(uLayer, clamp(ivec2(vUv * vec2(size)), ivec2(0), size - 1), 0).r == 7u;
+    vec3 tex = shadow ? texture(uFull, vUv).rgb : texture(uColor, vUv).rgb;
+    for (int i = 0; i < uNumBlobs; i++) {
+      vec2 d = (vPos.xz - uBlobs[i].xy) / uBlobs[i].zw;
+      light *= 1.0 - 0.4 * smoothstep(1.0, 0.3, length(d));
+    }
+    FragColor = vec4(mix(tex * light, BACKGROUND, fog), 1.0);
   }
 );
 
@@ -476,6 +491,9 @@ static bool Init(SDL_Window *window) {
   g_window = window;
   g_tilt = IntMin(g_config.tilt_25d ? g_config.tilt_25d : 35, 60) * 3.14159265f / 180.0f;
   InitHeightTable();
+  static const uint16 kShadowChars[] = { 0x28, 0x38, 0x6c, 0x6e, 0x7e };
+  for (size_t i = 0; i < countof(kShadowChars); i++)
+    g_obj_tags[kShadowChars[i]] = 1;
   char vs[sizeof(kTerrainVs) + 64], fs[sizeof(kTerrainFs) + 96];
   snprintf(vs, sizeof(vs), "#version 330 core\n#define MARGIN %d\n#define EXTEND %d.0\n%s",
            kMargin, kExtend, strchr(kTerrainVs, '\n') + 1);
@@ -561,6 +579,7 @@ static void BeginDraw(int width, int height, uint8 **pixels, int *pitch) {
              (ppu->renderFlags & kPpuRenderFlags_NewRenderer) && width == 256 + ppu->extraLeftRight * 2;
   if (!g_use_3d) {
     ppu->layerBuffer = ppu->bgOnlyBuffer = NULL;
+    ppu->objCharTag = NULL;
     return;
   }
   if (width != g_alloc_w || height != g_alloc_h) {
@@ -576,6 +595,7 @@ static void BeginDraw(int width, int height, uint8 **pixels, int *pitch) {
   memset(g_layer, 5, width * height);  // lines the PPU skips count as backdrop
   ppu->layerBuffer = g_layer;
   ppu->bgOnlyBuffer = g_bg_only;
+  ppu->objCharTag = g_obj_tags;
   BuildHeightMap();
 }
 
@@ -608,8 +628,8 @@ static int CollectSpriteRects(Rect *out) {
   int n = 0, e = ppu->extraLeftRight;
   for (int i = 0; i < 128; i++) {
     int y = ppu->oam[i * 2] >> 8;
-    if (y == 0xf0)
-      continue;
+    if (y == 0xf0 || g_obj_tags[ppu->oam[i * 2 + 1] & 0x1ff])
+      continue;  // hidden, or a shadow (drawn on the ground)
     int high = ppu->oam[0x100 + (i >> 3)] >> ((i & 7) * 2);
     int size = kSizes[ppu->objSize][(high >> 1) & 1];
     int x = (ppu->oam[i * 2] & 0xff) + (high & 1) * 256;
@@ -685,9 +705,24 @@ static void SetLights(GLuint prog, const Lights *l) {
   glUniform3fv(glGetUniformLocation(prog, "uLightColor"), kMaxLights, l->color);
 }
 
-static void DrawSprites(Camera *cam, const Lights *lights) {
-  Rect rects[kMaxQuads];
-  int n = CollectSpriteRects(rects);
+// Soft contact shadow on the ground under each standing character (the game's own shadow is
+// mostly hidden under the character's feet).
+static void SetBlobShadows(GLuint prog, const Rect *rects, int n) {
+  float blobs[kMaxBlobs * 4];
+  int nb = 0;
+  for (int i = 0; i < n && nb < kMaxBlobs; i++) {
+    const Rect *r = &rects[i];
+    float w = (float)(r->x1 - r->x0), ground, shift;
+    GroundAt((r->x0 + r->x1) / 2, r->y1 - 1, &ground, &shift);
+    float *b = &blobs[nb++ * 4];
+    b[0] = (r->x0 + r->x1) * 0.5f - g_w * 0.5f, b[1] = r->y1 - 2 - g_h * 0.5f + shift;
+    b[2] = w * 0.45f, b[3] = w * 0.2f;
+  }
+  glUniform1i(glGetUniformLocation(prog, "uNumBlobs"), nb);
+  glUniform4fv(glGetUniformLocation(prog, "uBlobs"), kMaxBlobs, blobs);
+}
+
+static void DrawSprites(Camera *cam, const Lights *lights, const Rect *rects, int n) {
   static float verts[kMaxQuads * 6 * 5];
   float *v = verts;
   for (int i = 0; i < n; i++) {
@@ -775,13 +810,18 @@ static void EndDraw() {
   glUniform2f(glGetUniformLocation(g_prog_terrain, "uScreen"), (float)g_w, (float)g_h);
   glUniform1f(glGetUniformLocation(g_prog_terrain, "uAmbient"), player_is_indoors ? 0.55f : 0.7f);
   Bind(g_prog_terrain, "uColor", 0, g_tex_bg);
+  Bind(g_prog_terrain, "uFull", 2, g_tex_color);
+  Bind(g_prog_terrain, "uLayer", 3, g_tex_layer);
   Bind(g_prog_terrain, "uHeight", 1, g_tex_height);
   Lights lights;
   CollectLights(&lights);
   SetLights(g_prog_terrain, &lights);
+  Rect rects[kMaxQuads];
+  int nrects = CollectSpriteRects(rects);
+  SetBlobShadows(g_prog_terrain, rects, nrects);
   glBindVertexArray(g_mesh_vao);
   glDrawElements(GL_TRIANGLES, g_mesh_count, GL_UNSIGNED_INT, 0);
-  DrawSprites(&cam, &lights);
+  DrawSprites(&cam, &lights, rects, nrects);
   glDisable(GL_DEPTH_TEST);
 
   // Post-process to the window.
