@@ -108,6 +108,7 @@ typedef struct Ramp { int16 x, y0, y1, a, b; } Ramp;
 
 static uint8 g_grid_attr[kGridMax];
 static int16 g_grid_region[kGridMax], g_grid_top[kGridMax], g_grid_bot[kGridMax], g_grid_shift[kGridMax];
+static int16 g_grid_shift_bot[kGridMax];  // shift at the tile's bottom edge (g_grid_shift: top edge)
 static int16 g_stack[kGridMax], g_region_level[kGridMax], g_region_size[kGridMax];
 static LevelEdge g_edges[kMaxEdges];
 static Ramp g_ramps[kMaxRuns];
@@ -258,7 +259,39 @@ static void BuildHeightMap() {
         h = base + (IsLedge(attr) ? 8 : 16);
       }
       g_grid_top[i] = g_grid_bot[i] = (int16)h;
-      g_grid_shift[i] = (int16)base;  // objects sit on the ground; only the ground level shifts
+      g_grid_shift[i] = g_grid_shift_bot[i] = (int16)base;  // objects sit on the ground; only the ground level shifts
+    }
+  }
+  // Walls and other obstacles: in the 3/4 view their lowest rows are the painted front face.
+  // Stand those rows up (shift = height, like cliff faces) and put the rows above on top of them.
+  // The top's shift grows from the ground behind to the face height, so it meets both without
+  // a gap. Runs with ledges belong to the cliff solver; ramps below override this.
+  for (int x = 0; x < gw; x++) {
+    for (int y = 0; y < gh; y++) {
+      if (!IsBarrier(g_grid_attr[y * gw + x]) || (y > 0 && IsBarrier(g_grid_attr[(y - 1) * gw + x])))
+        continue;
+      int y1 = y;
+      bool ledge = false;
+      for (; y1 < gh && IsBarrier(g_grid_attr[y1 * gw + x]); y1++)
+        ledge |= IsLedge(g_grid_attr[y1 * gw + x]);
+      int below = y1 < gh ? g_grid_region[y1 * gw + x] : kRegionNone, n = y1 - y;
+      if (!ledge && below != kRegionNone && n >= 2) {
+        int face = n >= 4 ? 2 : 1, m = n - face, base = g_region_level[below], top = base + 8 * face;
+        int behind = y > 0 && g_grid_region[(y - 1) * gw + x] != kRegionNone ? g_region_level[g_grid_region[(y - 1) * gw + x]] : base;
+        for (int k = y; k < y1; k++) {
+          int i = k * gw + x, j = y1 - 1 - k, t = k - y;  // j = 0: bottom row; t = 0: top row
+          if (j < face) {
+            g_grid_top[i] = (int16)(base + 8 * (j + 1));
+            g_grid_bot[i] = (int16)(base + 8 * j);
+            g_grid_shift[i] = INT16_MIN;
+          } else {
+            g_grid_top[i] = g_grid_bot[i] = (int16)top;
+            g_grid_shift[i] = (int16)(behind + (top - behind) * t / m);
+            g_grid_shift_bot[i] = (int16)(behind + (top - behind) * (t + 1) / m);
+          }
+        }
+      }
+      y = y1;
     }
   }
   for (int r = 0; r < nramps; r++) {
@@ -279,7 +312,7 @@ static void BuildHeightMap() {
       int16 *o = &g_height[gi * 4];
       o[0] = g_grid_top[gi], o[1] = g_grid_bot[gi];
       o[2] = g_grid_shift[gi] == INT16_MIN ? o[0] : g_grid_shift[gi];
-      o[3] = g_grid_shift[gi] == INT16_MIN ? o[1] : g_grid_shift[gi];
+      o[3] = g_grid_shift[gi] == INT16_MIN ? o[1] : g_grid_shift_bot[gi];
     }
   }
 }
