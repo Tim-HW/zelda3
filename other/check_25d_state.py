@@ -12,9 +12,9 @@ usage: python3 other/check_25d_state.py [-f FRAMES] [SLOT ...]
        SLOT is a reference save index (0-12, see saves/ref); default 0-11
        (save 12 starts on a screen that stays flat). About 2.5 minutes for all.
 """
-import argparse, filecmp, hashlib, os, shutil, subprocess, sys, tempfile
+import argparse, filecmp, hashlib, os, sys, tempfile
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+import z3harness
 
 # Inserted into BeginDraw in src/opengl25d.c, right after g_use_3d is decided.
 MARKER = '  if (!g_use_3d) {\n    ppu->layerBuffer = ppu->bgOnlyBuffer = NULL;'
@@ -33,48 +33,21 @@ HOOK = r'''  { static int frame, frames_3d; const char *slot = getenv("Z3_CHECK_
     } }
 '''
 
-INI = '''[General]
-Autosave = 0
-[Graphics]
-OutputMethod = OpenGL-2.5D
-NewRenderer = 1
-[Sound]
-EnableAudio = 0
-'''
-
 
 def build(work):
-  files = subprocess.run(['git', 'ls-files', '-z', '-co', '--exclude-standard'], cwd=ROOT,
-                         check=True, capture_output=True).stdout.decode().split('\0')
-  for f in [f for f in files if f] + ['zelda3_assets.dat']:
-    src = os.path.join(ROOT, f)
-    if os.path.isfile(src):
-      os.makedirs(os.path.dirname(os.path.join(work, f)), exist_ok=True)
-      shutil.copy2(src, os.path.join(work, f))
-  if not os.path.exists(os.path.join(work, 'zelda3_assets.dat')):
-    sys.exit('zelda3_assets.dat not found: run make in the repo root first')
-  path = os.path.join(work, 'src', 'opengl25d.c')
-  code = open(path, newline='').read().replace('\r\n', '\n')
-  if code.count(MARKER) != 1:
-    sys.exit('hook marker not found in src/opengl25d.c: update MARKER in this script')
-  open(path, 'w').write(code.replace(MARKER, HOOK + MARKER))
-  open(os.path.join(work, 'check.ini'), 'w').write(INI)
-  r = subprocess.run(['make', '-j', str(os.cpu_count() or 4), 'zelda3'], cwd=work, capture_output=True, text=True)
-  if r.returncode:
-    sys.exit('build failed:\n' + r.stdout[-3000:] + r.stderr[-3000:])
+  z3harness.prepare(work, None)
+  z3harness.patch(work, os.path.join('src', 'opengl25d.c'), MARKER, HOOK, 'before')
+  z3harness.make(work)
 
 
 def run(work, slot, frames, flat):
-  env = dict(os.environ, SDL_VIDEODRIVER='offscreen', LIBGL_ALWAYS_SOFTWARE='1', SDL_AUDIODRIVER='dummy',
-             Z3_CHECK_SLOT=str(slot), Z3_CHECK_FRAMES=str(frames))
-  env.pop('Z3_CHECK_FLAT', None)
+  env = {'Z3_CHECK_SLOT': str(slot), 'Z3_CHECK_FRAMES': str(frames)}
   if flat:
     env['Z3_CHECK_FLAT'] = '1'
   save = os.path.join(work, 'saves', 'save19.sav')
   if os.path.exists(save):
     os.remove(save)
-  r = subprocess.run(['./zelda3', '--config', 'check.ini'], cwd=work, env=env,
-                     capture_output=True, text=True, timeout=600)
+  r = z3harness.run(work, env)
   line = [l for l in r.stderr.splitlines() if l.startswith('Z3_CHECK')]
   if r.returncode or not line or not os.path.exists(save):
     sys.exit(f'save {slot} ({"flat" if flat else "2.5D"}) run failed (exit {r.returncode}):\n{r.stderr[-2000:]}')

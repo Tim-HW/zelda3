@@ -49,6 +49,14 @@ heuristic, so some unusual layouts can look odd.
 No game data is included. As with the rest of this project, you supply your own ROM and the
 graphics are extracted from it on your machine.
 
+**Checking renderer changes.** Both scripts build the code in a temp dir and run the reference
+saves headless (no window, Mesa software GL); they need `zelda3_assets.dat` from `make`.
+`python3 other/check_25d_state.py` checks that 2.5D never changes game state.
+`python3 other/compare_25d.py [--base REV]` shows what a change did to the picture: per save it
+prints how many height cells and pixels differ from `REV` (default `HEAD`) and writes
+base | new | diff images with an `index.html` to a temp dir. Add `--expect-same` to fail on
+any difference, for refactors.
+
 ## Building
 
 You must self-build for now. Steps for 64-bit Windows:<br>
