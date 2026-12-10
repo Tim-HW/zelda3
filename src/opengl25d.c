@@ -230,6 +230,17 @@ static const char kTerrainFs[] = "#version 330 core\n" LIGHTS_GLSL GLSL(
       glint = pow(max(c / 1.5, 0.0), 4.0) * (attr == 8u ? 0.35 : 0.2);
     }
     vec3 tex = shadow ? texture(uFull, mv).rgb : texture(uColor, uv).rgb;
+    // Side of a raised tile (a left/right step in height): the art has no pixels for it, and the
+    // one column at the edge stretched up the whole side reads as a streak. Use the smoothed
+    // colour of the raised tile next to the edge instead; the normal already shades it.
+    if (!shadow && abs(n.x) > 0.5) {
+      vec2 px = 1.0 / vec2(textureSize(uColor, 0));
+      vec3 sum = vec3(0.0);
+      for (int dy = -2; dy <= 2; dy++)
+        for (int dx = 1; dx <= 4; dx++)
+          sum += texture(uColor, mv + vec2(-sign(n.x) * float(dx), float(dy) * 2.0) * px).rgb;
+      tex = sum / 20.0;
+    }
     for (int i = 0; i < uNumBlobs; i++) {
       vec2 d = (vPos.xz - uBlobs[i].xy) / uBlobs[i].zw;
       light *= 1.0 - uBlobStrength * smoothstep(1.0, 0.3, length(d));
