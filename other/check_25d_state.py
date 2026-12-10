@@ -9,6 +9,7 @@ Mesa software GL), so it needs no display and can't pick up keystrokes.
 Needs zelda3_assets.dat in the repo root (run make once first).
 
 usage: python3 other/check_25d_state.py [-f FRAMES] [SLOT ...]
+       python3 other/check_25d_state.py --shader-fallback
        SLOT is a reference save index (0-12, see saves/ref); default 0-11
        (save 12 starts on a screen that stays flat). About 2.5 minutes for all.
 """
@@ -34,10 +35,32 @@ HOOK = r'''  { static int frame, frames_3d; const char *slot = getenv("Z3_CHECK_
 '''
 
 
-def build(work):
+def build(work, broken_shader=False):
   z3harness.prepare(work, None)
   z3harness.patch(work, os.path.join('src', 'opengl25d.c'), MARKER, HOOK, 'before')
+  if broken_shader:  # a typo the GLSL compiler rejects, standing in for a driver that refuses a shader
+    z3harness.patch(work, os.path.join('src', 'opengl25d.c'), 'uniform float uEffects, uMix;', 'uniform flot uEffects, uMix;', 'replace')
   z3harness.make(work)
+
+
+def shader_fallback():
+  """With a shader that won't compile, the game must keep running flat and say why."""
+  with tempfile.TemporaryDirectory(prefix='z3check_') as work:
+    print('building copy with a broken shader...', flush=True)
+    build(work, broken_shader=True)
+    r = z3harness.run(work, {'Z3_CHECK_SLOT': '0', 'Z3_CHECK_FRAMES': '60'})
+    line = [l for l in r.stderr.splitlines() if l.startswith('Z3_CHECK')]
+    if r.returncode:
+      reason = f'exit {r.returncode}: {r.stderr.strip().splitlines()[-1] if r.stderr.strip() else "no output"}'
+    elif not line or line[-1] != 'Z3_CHECK frames_3d=0':
+      reason = f'2.5D still drew frames ({line[-1] if line else "no Z3_CHECK line"})'
+    elif '2.5D: shader failed, staying flat' not in r.stderr:
+      reason = 'no "2.5D: shader failed, staying flat" message'
+    else:
+      print('shader fallback: ok')
+      return 0
+    print(f'shader fallback: FAILED ({reason})')
+    return 1
 
 
 def run(work, slot, frames, flat):
@@ -59,8 +82,11 @@ def run(work, slot, frames, flat):
 def main():
   ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
   ap.add_argument('-f', '--frames', type=int, default=300, help='frames to run after loading (default 300)')
+  ap.add_argument('--shader-fallback', action='store_true', help='check that a broken shader leaves the game running flat')
   ap.add_argument('slots', nargs='*', type=int, default=list(range(12)))
   args = ap.parse_args()
+  if args.shader_fallback:
+    sys.exit(shader_fallback())
   failed = 0
   with tempfile.TemporaryDirectory(prefix='z3check_') as work:
     print('building patched copy...', flush=True)

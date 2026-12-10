@@ -49,6 +49,7 @@ static uint8 g_obj_tags[512];
 static struct RendererFuncs g_flat;
 static SDL_Window *g_window;
 static bool g_enabled = true, g_use_3d;
+static bool g_broken;  // a 2.5D shader didn't compile: always draw flat
 // 0 = flat, 1 = 2.5D. Eases between them: tilt and heights grow from the flat view.
 static float g_mix;
 static float Lift() { return g_mix * g_mix * (3 - 2 * g_mix); }
@@ -150,27 +151,35 @@ static void SetupCamera(Camera *cam, float aspect) {
 }
 
 // ---- shaders ----
+// Returns 0 if the driver rejects the code: 2.5D is optional, so the game stays flat instead of
+// dying over a shader quirk of one driver.
 static GLuint Compile(const char *vs_code, const char *fs_code) {
-  GLuint p = glCreateProgram();
+  GLuint p = glCreateProgram(), shaders[2] = { 0, 0 };
   const char *codes[2] = { vs_code, fs_code };
-  char log[1024];
-  int ok;
-  for (int i = 0; i < 2; i++) {
-    GLuint s = glCreateShader(i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
-    glShaderSource(s, 1, &codes[i], NULL);
-    glCompileShader(s);
-    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
-    if (!ok) {
-      glGetShaderInfoLog(s, sizeof(log), NULL, log);
-      Die(log);
-    }
-    glAttachShader(p, s);
+  char log[1024] = "";
+  int ok = 1;
+  for (int i = 0; i < 2 && ok; i++) {
+    shaders[i] = glCreateShader(i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
+    glShaderSource(shaders[i], 1, &codes[i], NULL);
+    glCompileShader(shaders[i]);
+    glGetShaderiv(shaders[i], GL_COMPILE_STATUS, &ok);
+    if (!ok)
+      glGetShaderInfoLog(shaders[i], sizeof(log), NULL, log);
+    else
+      glAttachShader(p, shaders[i]);
   }
-  glLinkProgram(p);
-  glGetProgramiv(p, GL_LINK_STATUS, &ok);
+  if (ok) {
+    glLinkProgram(p);
+    glGetProgramiv(p, GL_LINK_STATUS, &ok);
+    if (!ok)
+      glGetProgramInfoLog(p, sizeof(log), NULL, log);
+  }
+  for (int i = 0; i < 2; i++)
+    glDeleteShader(shaders[i]);  // only flagged while attached; 0 is ignored
   if (!ok) {
-    glGetProgramInfoLog(p, sizeof(log), NULL, log);
-    Die(log);
+    fprintf(stderr, "2.5D: shader failed, staying flat:\n%s\n", log);
+    glDeleteProgram(p);
+    return 0;
   }
   return p;
 }
@@ -361,6 +370,10 @@ static bool Init(SDL_Window *window) {
   char post[sizeof(kPostFs) + 64];
   snprintf(post, sizeof(post), "#version 330 core\n#define HUD_LAYER %du\n%s", kLayerBg3, strchr(kPostFs, '\n') + 1);
   g_prog_post = Compile(kFullscreenVs, post);
+  if (!g_prog_terrain || !g_prog_sprite || !g_prog_post) {
+    g_broken = true;
+    return true;  // the flat renderer is up
+  }
   g_tex_color = NewTexture();
   g_tex_bg = NewTexture();
   g_tex_layer = NewTexture();
@@ -436,7 +449,7 @@ static void BeginDraw(int width, int height, uint8 **pixels, int *pitch) {
   Ppu *ppu = g_zenv.ppu;
   uint8 module = main_module_index;
   // Turned off with the toggle key, keep drawing 2.5D while it eases back to flat.
-  g_use_3d = (g_enabled || g_mix > 0) && (module == 7 || module == 9) && ppu->mode == 1 && !ppu->forcedBlank &&
+  g_use_3d = !g_broken && (g_enabled || g_mix > 0) && (module == 7 || module == 9) && ppu->mode == 1 && !ppu->forcedBlank &&
              (ppu->renderFlags & kPpuRenderFlags_NewRenderer) && width == 256 + ppu->extraLeftRight * 2;
   if (!g_use_3d) {
     ppu->layerBuffer = ppu->bgOnlyBuffer = NULL;
@@ -796,7 +809,8 @@ static void EndDraw() {
 }
 
 void OpenGL25DRenderer_Toggle() {
-  g_enabled = !g_enabled;
+  if (!g_broken)
+    g_enabled = !g_enabled;
 }
 
 // Steps the tilt through 15, 25, ... 55 degrees, wrapping around; the camera eases to it.
