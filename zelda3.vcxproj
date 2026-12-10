@@ -247,6 +247,7 @@
     <ClCompile Include="src\select_file.c" />
     <ClCompile Include="src\opengl.c" />
     <ClCompile Include="src\opengl25d.c" />
+    <ClCompile Include="src\opengl25d_height.c" />
     <ClCompile Include="snes\apu.c">
       <Optimization Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Disabled</Optimization>
       <InlineFunctionExpansion Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Disabled</InlineFunctionExpansion>
@@ -450,6 +451,7 @@
     <ClInclude Include="src\ending.h" />
     <ClInclude Include="src\features.h" />
     <ClInclude Include="src\glsl_shader.h" />
+    <ClInclude Include="src\opengl25d_height.h" />
     <ClInclude Include="src\hud.h" />
     <ClInclude Include="src\load_gfx.h" />
     <ClInclude Include="src\messaging.h" />

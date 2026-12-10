@@ -26,6 +26,8 @@ __pycache__
 /*.out
 /snes/*.o
 /snes/*.d
+/tests/*
+!/tests/*.c
 /msu/
 /tmp/
 /zelda3_assets.dat

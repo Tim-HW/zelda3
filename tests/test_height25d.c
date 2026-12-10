@@ -1,0 +1,180 @@
+// Unit tests for the 2.5D height solver (src/opengl25d_height.c).
+// Build and run with: make test
+// Expected values follow the algorithm as it was moved out of src/opengl25d.c; a failure
+// after a pure refactor means the refactor changed behaviour.
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include "src/opengl25d_height.h"
+
+static int g_failures;
+#define CHECK(cond) do { if (!(cond)) { printf("%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond); g_failures++; } } while (0)
+
+static HeightGrid g_grid;
+static int16 g_out[kHeightGridMax * 4];
+
+// Map characters to tile attributes: '.' floor, '#' wall, 'v' ledge dropping south,
+// '^' ledge dropping north, 'o' pit.
+static void Fill(HeightGrid *g, const char *const *rows, int gh) {
+  memset(g, 0, sizeof(*g));
+  g->gw = (int)strlen(rows[0]), g->gh = gh;
+  for (int y = 0; y < gh; y++)
+    for (int x = 0; x < g->gw; x++) {
+      char c = rows[y][x];
+      g->attr[y * g->gw + x] = c == '#' ? 0x01 : c == 'v' ? 0x29 : c == '^' ? 0x28 : c == 'o' ? 0x20 : 0x00;
+    }
+}
+
+static void Solve(int link_gx, int link_gy, float lift) {
+  g_grid.link_gx = link_gx, g_grid.link_gy = link_gy;
+  Height_Solve(&g_grid, lift, g_out);
+}
+
+// True if cell (x, y) holds {top, bottom, shift top, shift bottom}.
+static bool H(int x, int y, int a, int b, int c, int d) {
+  const int16 *o = &g_out[(y * g_grid.gw + x) * 4];
+  if (o[0] == a && o[1] == b && o[2] == c && o[3] == d)
+    return true;
+  printf("  cell (%d,%d) = {%d,%d,%d,%d}, want {%d,%d,%d,%d}\n", x, y, o[0], o[1], o[2], o[3], a, b, c, d);
+  return false;
+}
+
+static bool AllEqual(int v) {
+  for (int i = 0; i < g_grid.gw * g_grid.gh * 4; i++)
+    if (g_out[i] != v) {
+      printf("  value %d of cell %d is %d, want %d\n", i % 4, i / 4, g_out[i], v);
+      return false;
+    }
+  return true;
+}
+
+static const char *const kCliff[] = { "....", "....", "....", "....", "####", "####",
+                                      "....", "....", "....", "....", "....", "...." };
+
+static void test_flat(void) {
+  static const char *const rows[] = { "........", "........", "........", "........",
+                                      "........", "........", "........", "........" };
+  Fill(&g_grid, rows, 8);
+  Solve(4, 4, 1);
+  CHECK(AllEqual(0));
+}
+
+static void test_cliff(void) {
+  Fill(&g_grid, kCliff, 12);
+  Solve(1, 9, 1);
+  CHECK(H(1, 1, 16, 16, 16, 16));
+  CHECK(H(1, 4, 16, 8, 16, 8));
+  CHECK(H(1, 5, 8, 0, 8, 0));
+  CHECK(H(1, 8, 0, 0, 0, 0));
+}
+
+static void test_cliff_lift(void) {
+  Fill(&g_grid, kCliff, 12);
+  Solve(1, 9, 0.5f);
+  CHECK(H(1, 1, 8, 8, 8, 8));
+}
+
+static void test_ledge_south(void) {
+  static const char *const rows[] = { "....", "....", "....", "....", "vvvv", "....", "....", "....", "....", "...." };
+  Fill(&g_grid, rows, 10);
+  Solve(1, 7, 1);
+  CHECK(H(1, 1, 8, 8, 8, 8));
+  CHECK(H(1, 4, 8, 0, 8, 0));
+}
+
+static void test_ledge_north(void) {
+  static const char *const rows[] = { "....", "....", "....", "....", "^^^^", "....", "....", "....", "....", "...." };
+  Fill(&g_grid, rows, 10);
+  Solve(1, 7, 1);
+  CHECK(H(1, 1, -8, -8, -8, -8));
+  CHECK(H(1, 4, -8, 0, -8, 0));
+}
+
+static void test_single_wall_row(void) {
+  static const char *const rows[] = { "....", "....", "....", "....", "####", "....", "....", "....", "....", "...." };
+  Fill(&g_grid, rows, 10);
+  Solve(1, 7, 1);
+  CHECK(H(1, 4, 16, 16, 0, 0));
+  CHECK(H(1, 1, 0, 0, 0, 0));
+}
+
+static void test_pit(void) {
+  static const char *const rows[] = { "......", "......", "..o...", "......", "......", "......" };
+  Fill(&g_grid, rows, 6);
+  Solve(4, 4, 1);
+  CHECK(H(2, 2, -24, -24, 0, 0));
+}
+
+static void test_rise_cap(void) {
+  static const char *const rows[] = { "....", "....", "....", "....", "####", "####", "####", "####", "####",
+                                      "....", "....", "....", "....", "....", "...." };
+  Fill(&g_grid, rows, 15);
+  Solve(1, 12, 1);
+  CHECK(H(1, 1, 32, 32, 32, 32));  // 40 above Link, capped
+}
+
+static void test_pocket_and_drop_cap(void) {
+  static const char *const rows[] = { ".....", ".....", ".....", ".....", ".....", ".....",
+                                      "#####", "##.##", "#####", "#####", ".....", ".....", "....." };
+  Fill(&g_grid, rows, 13);
+  Solve(1, 1, 1);
+  CHECK(H(1, 11, -24, -24, -24, -24));  // 32 below Link, capped
+  CHECK(H(2, 7, -24, -24, -24, -24));   // the pocket takes the level of the ground below it
+}
+
+static const char *const kFloor4x12[] = { "....", "....", "....", "....", "....", "....",
+                                          "....", "....", "....", "....", "....", "...." };
+
+static void test_cache_keeps_levels(void) {
+  Fill(&g_grid, kCliff, 12);
+  Solve(1, 1, 1);
+  CHECK(fabsf(Height_CameraLevel() - 2.4f) < 1e-4f);
+  Fill(&g_grid, kFloor4x12, 12);
+  g_grid.gy0 = 6;
+  Solve(1, -5, 1);
+  CHECK(AllEqual(0));  // ground seen before keeps its level, not the camera's (2)
+}
+
+static void test_cache_key_change(void) {
+  Fill(&g_grid, kCliff, 12);
+  Solve(1, 1, 1);
+  Fill(&g_grid, kFloor4x12, 12);
+  g_grid.gy0 = 6, g_grid.cache_key = 1;
+  Solve(1, -5, 1);
+  CHECK(AllEqual(2));
+}
+
+static void test_wall_at_grid_edge(void) {
+  static const char *const rows[] = { "....", "....", "....", "....", "####", "####" };
+  Fill(&g_grid, rows, 6);
+  Solve(1, 1, 1);
+  CHECK(H(1, 4, 16, 16, 0, 0));
+  CHECK(H(1, 5, 16, 16, 0, 0));
+}
+
+static void test_max_grid(void) {
+  memset(&g_grid, 0, sizeof(g_grid));
+  g_grid.gw = 74, g_grid.gh = 56;  // widest aspect ratio, 240 lines
+  CHECK(g_grid.gw * g_grid.gh <= kHeightGridMax);
+  Solve(37, 28, 1);
+  CHECK(AllEqual(0));
+}
+
+int main(void) {
+  static const struct { const char *name; void (*fn)(void); } kTests[] = {
+#define T(f) { #f, f }
+    T(test_flat), T(test_cliff), T(test_cliff_lift), T(test_ledge_south), T(test_ledge_north),
+    T(test_single_wall_row), T(test_pit), T(test_rise_cap), T(test_pocket_and_drop_cap),
+    T(test_cache_keeps_levels), T(test_cache_key_change), T(test_wall_at_grid_edge), T(test_max_grid),
+#undef T
+  };
+  int n = (int)(sizeof(kTests) / sizeof(kTests[0]));
+  for (int i = 0; i < n; i++) {
+    int before = g_failures;
+    Height_Reset();
+    kTests[i].fn();
+    printf("%s %s\n", g_failures == before ? "PASS" : "FAIL", kTests[i].name);
+  }
+  printf("%d tests, %s\n", n, g_failures ? "FAILED" : "all passed");
+  return g_failures != 0;
+}

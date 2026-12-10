@@ -16,7 +16,7 @@ else
     SDLFLAGS:=$(shell sdl2-config --libs) -lm
 endif
 
-.PHONY: all clean clean_obj clean_gen
+.PHONY: all clean clean_obj clean_gen test
 
 all: $(TARGET_EXEC) zelda3_assets.dat
 $(TARGET_EXEC): $(OBJS) $(RES)
@@ -28,13 +28,20 @@ $(RES): src/platform/win32/zelda3.rc
 	@echo "Generating Windows resources"
 	@$(WINDRES) $< -O coff -o $@
 
+# Unit tests: small programs that link only the code they test. make test builds and runs them.
+TESTS:=tests/test_height25d
+test: $(TESTS)
+	@for t in $(TESTS); do echo "== $$t"; ./$$t || exit 1; done
+tests/test_height25d: tests/test_height25d.c src/opengl25d_height.o
+	$(CC) $(CFLAGS) $^ -o $@ -lm
+
 zelda3_assets.dat:
 	@echo "Extracting game resources"
 	$(PYTHON) assets/restool.py --extract-from-rom
 
 clean: clean_obj clean_gen
 clean_obj:
-	@$(RM) $(OBJS) $(DEPS) $(TARGET_EXEC)
+	@$(RM) $(OBJS) $(DEPS) $(TARGET_EXEC) $(TESTS) $(TESTS:%=%.d)
 clean_gen:
 	@$(RM) $(RES) zelda3_assets.dat assets/zelda3_assets.dat assets/*.txt tables/*.png assets/sprites/*.png assets/*.yaml
 	@rm -rf assets/__pycache__ assets/dungeon assets/img assets/overworld assets/sound

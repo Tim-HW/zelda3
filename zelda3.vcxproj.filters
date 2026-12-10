@@ -196,6 +196,9 @@
     <ClCompile Include="src\opengl25d.c">
       <Filter>Zelda</Filter>
     </ClCompile>
+    <ClCompile Include="src\opengl25d_height.c">
+      <Filter>Zelda</Filter>
+    </ClCompile>
     <ClCompile Include="src\nmi.c">
       <Filter>Zelda</Filter>
     </ClCompile>
@@ -379,6 +382,9 @@
       <Filter>Zelda</Filter>
     </ClInclude>
     <ClInclude Include="src\glsl_shader.h">
+      <Filter>Zelda</Filter>
+    </ClInclude>
+    <ClInclude Include="src\opengl25d_height.h">
       <Filter>Zelda</Filter>
     </ClInclude>
     <ClInclude Include="src\hud.h">

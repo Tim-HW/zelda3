@@ -55,7 +55,8 @@ saves headless (no window, Mesa software GL); they need `zelda3_assets.dat` from
 `python3 other/compare_25d.py [--base REV]` shows what a change did to the picture: per save it
 prints how many height cells and pixels differ from `REV` (default `HEAD`) and writes
 base | new | diff images with an `index.html` to a temp dir. Add `--expect-same` to fail on
-any difference, for refactors.
+any difference, for refactors. `make test` runs the unit tests for the height solver
+(`tests/test_height25d.c`); they need no ROM.
 
 ## Building
 
