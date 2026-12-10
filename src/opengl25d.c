@@ -617,6 +617,10 @@ static void SetBlobShadows(GLuint prog, const Rect *rects, int n, const Lights *
   int nb = 0;
   for (int i = 0; i < n && nb < kMaxBlobs; i++) {
     const Rect *r = &rects[i];
+    // Feet below the screen: only the top of the character shows, and its bottom edge here is
+    // somewhere up its body, so a shadow there would float on the ground with nothing above it.
+    if (r->y1 > g_h)
+      continue;
     float w = fminf((float)(r->x1 - r->x0), 48), ground, shift;  // merged groups and bosses: capped
     GroundAt((r->x0 + r->x1) / 2, r->y1 - 1, &ground, &shift);
     float *b = &blobs[nb++ * 4];
