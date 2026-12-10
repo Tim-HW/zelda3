@@ -188,6 +188,28 @@ static void test_pocket_in_wall(void) {
   CHECK(same);
 }
 
+// Indoors, a wall run much taller than any cliff is the void between two dungeon rooms (the
+// grid's margin reaches into the next room). It is not a cliff face: it says nothing about the
+// rooms' levels, and it stands flat at wall height. Ramping it, each column over a different
+// span, covered the backdrop in thin side faces. Outdoors the same run is terrain and ramps.
+static void test_void_between_rooms(void) {
+  static const char *const rows[] = { "....", "....", "####", "####", "####", "####", "####", "####", "####",
+                                      "####", "####", "####", "####", "##..", "....", "...." };
+  Fill(&g_grid, rows, 16);
+  g_grid.indoors = true;
+  Solve(1, 15, 1);
+  bool flat = true;
+  for (int y = 2; y < 10; y++)
+    for (int x = 0; x < 4; x++)
+      flat &= g_out[(y * 4 + x) * 4] == 16 && g_out[(y * 4 + x) * 4 + 1] == 16;
+  CHECK(flat);
+  CHECK(H(1, 0, 0, 0, 0, 0));  // the next room is not raised by a cliff
+  Height_Reset();
+  Fill(&g_grid, rows, 16);
+  Solve(1, 15, 1);
+  CHECK(H(1, 0, 32, 32, 32, 32));  // outdoors: a cliff, as high as the cap allows
+}
+
 // Widest screen: kPpuExtraLeftRight (96) on each side of 256 px, 240 lines; the renderer's grid
 // is width / 8 + 2 + 2 * kMargin by height / 8 + 2 + 2 * kMargin.
 enum { kWidestGw = (256 + 2 * 96) / 8 + 2 + 2 * 12, kTallestGh = 240 / 8 + 2 + 2 * 12 };
@@ -227,7 +249,7 @@ int main(void) {
 #define T(f) { #f, f }
     T(test_flat), T(test_cliff), T(test_cliff_lift), T(test_ledge_south), T(test_ledge_north),
     T(test_single_wall_row), T(test_pit), T(test_rise_cap), T(test_pocket_and_drop_cap),
-    T(test_cache_keeps_levels), T(test_cache_key_change), T(test_wall_at_grid_edge), T(test_wall_between_water), T(test_pocket_in_wall), T(test_max_grid), T(test_max_grid_striped),
+    T(test_cache_keeps_levels), T(test_cache_key_change), T(test_wall_at_grid_edge), T(test_wall_between_water), T(test_pocket_in_wall), T(test_void_between_rooms), T(test_max_grid), T(test_max_grid_striped),
 #undef T
   };
   int n = (int)(sizeof(kTests) / sizeof(kTests[0]));

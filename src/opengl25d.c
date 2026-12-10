@@ -95,6 +95,7 @@ static void BuildHeightMap() {
     for (int x = 0; x < gw; x++)
       g->attr[y * gw + x] = TileAttr((g->gx0 + x) * 8, (g->gy0 + y) * 8);
   g->cache_key = player_is_indoors ? 2 + (link_is_on_lower_level != 0) : (overworld_area_index & 0x40) != 0;
+  g->indoors = player_is_indoors != 0;
   g->link_gx = ((link_x_coord + 8) >> 3) - g->gx0, g->link_gy = ((link_y_coord + 12) >> 3) - g->gy0;
   Height_Solve(g, Lift(), g_height);
 }

@@ -39,7 +39,9 @@ static bool IsWater(uint8 a) { return a == 0x08 || a == 0x09; }
 // (g_level_cache) and pin each group of regions, so ground already seen doesn't jump when a
 // cliff scrolls into view.
 // kMaxDrop/kMaxRise: levels are capped around Link; long chains of guesses add up otherwise.
-enum { kMaxDrop = 24, kMaxRise = 32, kMinRegion = 4, kGridMax = kHeightGridMax, kMaxEdges = 256, kMaxRuns = 1024, kRegionNone = -1 };
+// kMaxFace: indoors, a barrier run taller than this (in tiles) is the void between two rooms,
+// not a cliff: it says nothing about levels and stands as a wall, not a ramp.
+enum { kMaxDrop = 24, kMaxRise = 32, kMaxFace = 8, kMinRegion = 4, kGridMax = kHeightGridMax, kMaxEdges = 256, kMaxRuns = 1024, kRegionNone = -1 };
 
 typedef struct LevelEdge { int16 a, b; int sum, n; } LevelEdge;  // level(a) - level(b) ~ sum / n
 typedef struct Ramp { int16 x, y0, y1, a, b; } Ramp;
@@ -199,7 +201,7 @@ void Height_Solve(const HeightGrid *g, float lift, int16 *out) {
       // Tiny pockets between decorations say nothing reliable about levels.
       if (b != kRegionNone && a != b && g_region_size[a] >= kMinRegion && g_region_size[b] >= kMinRegion) {
         int d = ledge == 0x28 ? -8 * n : ledge == 0x29 || n >= 2 ? 8 * n : 0;
-        if (d) {
+        if (d && (n <= kMaxFace || !g->indoors)) {
           AddEdge(&nedges, a, b, d);
           if (nramps < kMaxRuns)
             g_ramps[nramps++] = (Ramp){ (int16)x, (int16)y, (int16)(y1 - 1), (int16)a, (int16)b };
