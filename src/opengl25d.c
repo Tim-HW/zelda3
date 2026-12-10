@@ -198,6 +198,7 @@ static const char kTerrainFs[] = "#version 330 core\n" LIGHTS_GLSL GLSL(
   in vec3 vPos;
   uniform sampler2D uColor, uFull;
   uniform usampler2D uLayer, uAttr;
+  uniform isampler2D uHeight;
   uniform vec2 uFrac, uScreen, uScroll;
   uniform float uAmbient, uTime;
   uniform int uNumBlobs;
@@ -231,15 +232,19 @@ static const char kTerrainFs[] = "#version 330 core\n" LIGHTS_GLSL GLSL(
     }
     vec3 tex = shadow ? texture(uFull, mv).rgb : texture(uColor, uv).rgb;
     // Side of a raised tile (a left/right step in height): the art has no pixels for it, and the
-    // one column at the edge stretched up the whole side reads as a streak. Use the smoothed
-    // colour of the raised tile next to the edge instead; the normal already shades it.
+    // one column at the edge stretched up the whole side reads as a streak. Fold the raised
+    // tile's own pixels down the side instead: d pixels below its top, read d pixels in from the
+    // edge, bouncing within SIDE_FOLD pixels so the pattern stays inside that tile. The normal
+    // shades it.
     if (!shadow && abs(n.x) > 0.5) {
-      vec2 px = 1.0 / vec2(textureSize(uColor, 0));
-      vec3 sum = vec3(0.0);
-      for (int dy = -2; dy <= 2; dy++)
-        for (int dx = 1; dx <= 4; dx++)
-          sum += texture(uColor, mv + vec2(-sign(n.x) * float(dx), float(dy) * 2.0) * px).rgb;
-      tex = sum / 20.0;
+      float inward = -sign(n.x);  // toward the raised tile
+      vec2 hp = pixel + vec2(inward, 0.0);
+      ivec2 ht = clamp(ivec2(floor((hp + uFrac) / 8.0)) + MARGIN, ivec2(0), textureSize(uHeight, 0) - 1);
+      vec4 hv = vec4(texelFetch(uHeight, ht, 0));
+      float top = mix(hv.x, hv.y, fract((hp.y + uFrac.y) / 8.0));
+      float d = max(top - vPos.y, 0.0);
+      float fold = SIDE_FOLD - abs(mod(d, 2.0 * SIDE_FOLD) - SIDE_FOLD);
+      tex = texture(uColor, mv + vec2(inward * (0.5 + fold), 0.0) / vec2(textureSize(uColor, 0))).rgb;
     }
     for (int i = 0; i < uNumBlobs; i++) {
       vec2 d = (vPos.xz - uBlobs[i].xy) / uBlobs[i].zw;
@@ -349,7 +354,7 @@ static bool Init(SDL_Window *window) {
   char vs[sizeof(kTerrainVs) + 64], fs[sizeof(kTerrainFs) + 160];
   snprintf(vs, sizeof(vs), "#version 330 core\n#define MARGIN %d\n#define EXTEND %d.0\n%s",
            kMargin, kExtend, strchr(kTerrainVs, '\n') + 1);
-  snprintf(fs, sizeof(fs), "#version 330 core\n#define MARGIN %d\n#define EXTEND %d.0\n#define BACKGROUND vec3(%f, %f, %f)\n%s",
+  snprintf(fs, sizeof(fs), "#version 330 core\n#define MARGIN %d\n#define EXTEND %d.0\n#define SIDE_FOLD 6.0\n#define BACKGROUND vec3(%f, %f, %f)\n%s",
            kMargin, kExtend, kBackground[0], kBackground[1], kBackground[2], strchr(kTerrainFs, '\n') + 1);
   g_prog_terrain = Compile(vs, fs);
   g_prog_sprite = Compile(kSpriteVs, kMaskedFs);
