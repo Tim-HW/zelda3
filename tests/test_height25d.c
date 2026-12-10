@@ -119,7 +119,11 @@ static void test_pocket_and_drop_cap(void) {
   Fill(&g_grid, rows, 13);
   Solve(1, 1, 1);
   CHECK(H(1, 11, -24, -24, -24, -24));  // 32 below Link, capped
-  CHECK(H(2, 7, -24, -24, -24, -24));   // the pocket takes the level of the ground below it
+  bool same = true;  // the pocket inside the wall is part of the wall (test_pocket_in_wall)
+  for (int y = 6; y < 10; y++)
+    for (int k = 0; k < 4; k++)
+      same &= g_out[(y * 5 + 2) * 4 + k] == g_out[(y * 5 + 1) * 4 + k];
+  CHECK(same);
 }
 
 static const char *const kFloor4x12[] = { "....", "....", "....", "....", "....", "....",
@@ -169,6 +173,21 @@ static void test_wall_between_water(void) {
   CHECK(H(6, 3, 16, 16, 0, 0));  // shallow water above
 }
 
+// A one-tile gap in a wall (a dark brick the game marks as floor, as in the Desert Palace) is
+// part of the wall: its column stands exactly like the columns beside it. So is one in the
+// wall's bottom row, a notch with the floor below it (column 3).
+static void test_pocket_in_wall(void) {
+  static const char *const rows[] = { "......", "......", "######", "#.##.#", "###.##", "......", "......" };
+  Fill(&g_grid, rows, 7);
+  Solve(2, 6, 1);
+  bool same = true;
+  for (int y = 0; y < 7; y++)
+    for (int k = 0; k < 4; k++)
+      same &= g_out[(y * 6 + 1) * 4 + k] == g_out[(y * 6 + 2) * 4 + k] && g_out[(y * 6 + 4) * 4 + k] == g_out[(y * 6 + 2) * 4 + k] &&
+              g_out[(y * 6 + 3) * 4 + k] == g_out[(y * 6 + 2) * 4 + k];
+  CHECK(same);
+}
+
 // Widest screen: kPpuExtraLeftRight (96) on each side of 256 px, 240 lines; the renderer's grid
 // is width / 8 + 2 + 2 * kMargin by height / 8 + 2 + 2 * kMargin.
 enum { kWidestGw = (256 + 2 * 96) / 8 + 2 + 2 * 12, kTallestGh = 240 / 8 + 2 + 2 * 12 };
@@ -208,7 +227,7 @@ int main(void) {
 #define T(f) { #f, f }
     T(test_flat), T(test_cliff), T(test_cliff_lift), T(test_ledge_south), T(test_ledge_north),
     T(test_single_wall_row), T(test_pit), T(test_rise_cap), T(test_pocket_and_drop_cap),
-    T(test_cache_keeps_levels), T(test_cache_key_change), T(test_wall_at_grid_edge), T(test_wall_between_water), T(test_max_grid), T(test_max_grid_striped),
+    T(test_cache_keeps_levels), T(test_cache_key_change), T(test_wall_at_grid_edge), T(test_wall_between_water), T(test_pocket_in_wall), T(test_max_grid), T(test_max_grid_striped),
 #undef T
   };
   int n = (int)(sizeof(kTests) / sizeof(kTests[0]));

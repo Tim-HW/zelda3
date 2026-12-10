@@ -166,9 +166,27 @@ void Height_Solve(const HeightGrid *g, float lift, int16 *out) {
     InitHeightTable();
     g_table_ready = true;
   }
-  const uint8 *attr = g->attr;
   int gw = g->gw, gh = g->gh, gx0 = g->gx0, gy0 = g->gy0;
+  // A tiny pocket with a wall directly above and below is a gap in the wall (a dark brick the
+  // game marks as floor, as in the Desert Palace). Fill it in, or it splits the wall into short
+  // runs that each stand up differently. So is a single tile with wall above, left and right: a
+  // notch in the wall's bottom row.
+  static uint8 g_fill_attr[kGridMax];
+  memcpy(g_fill_attr, g->attr, gw * gh);
+  const uint8 *attr = g_fill_attr;
   int regions = LabelRegions(attr, gw, gh), nedges = 0, nramps = 0;
+  bool filled = false;
+  for (int i = gw; i < gw * (gh - 1); i++) {
+    int r = g_grid_region[i], x = i % gw;
+    if (r == kRegionNone || !IsBarrier(g->attr[i - gw]))
+      continue;
+    bool pocket = g_region_size[r] < kMinRegion && IsBarrier(g->attr[i + gw]);
+    bool notch = x > 0 && x < gw - 1 && IsBarrier(g->attr[i - 1]) && IsBarrier(g->attr[i + 1]);
+    if (pocket || notch)
+      g_fill_attr[i] = 0x01, filled = true;
+  }
+  if (filled)
+    regions = LabelRegions(attr, gw, gh);
   for (int x = 0; x < gw; x++) {
     for (int y = 1; y < gh - 1; y++) {
       if (!IsBarrier(attr[y * gw + x]) || IsBarrier(attr[(y - 1) * gw + x]))
