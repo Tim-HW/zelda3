@@ -555,8 +555,11 @@ char *ConfigTextSetValue(const char *text, const char *section, const char *key,
   char header[64], line[128];
   snprintf(header, sizeof(header), "[%s]", section);
   int line_len = snprintf(line, sizeof(line), "%s = %d", key, value);
-  // Find the section, then the key's line inside it (up to the next section).
+  // The parser reads top to bottom and the last value wins, so write where it is read last: the
+  // last line of the key in any [section], else right after the last [section] header. If an
+  // !include comes after that spot it could set the key again, so then append at the very end.
   const char *at = NULL, *cut = NULL;  // the text from at to cut is replaced
+  const char *key_at = NULL, *key_cut = NULL, *header_end = NULL, *last_include = NULL;
   bool in_section = false, has_newline_before = true;
   for (const char *p = text; p < end;) {
     const char *next = p + strcspn(p, "\n");
@@ -564,26 +567,30 @@ char *ConfigTextSetValue(const char *text, const char *section, const char *key,
     const char *q = p;
     while (*q == ' ' || *q == '\t') q++;
     if (*q == '[') {
-      if (in_section)
-        break;  // left the section without finding the key
       size_t n = TrimmedLineLength(q);
       in_section = n == strlen(header) && StringStartsWithNoCase(q, header);
       if (in_section) {
-        at = cut = next;  // insert right after the header
+        header_end = next;
         has_newline_before = next[-1] == '\n';
       }
+    } else if (*q == '!' && StringStartsWithNoCase(q, "!include")) {
+      last_include = p;
     } else if (in_section) {
       const char *k = StringStartsWithNoCase(q, key);
       if (k) {
         while (*k == ' ' || *k == '\t') k++;
-        if (*k == '=') {
-          at = p, cut = p + strcspn(p, "\r\n");
-          break;
-        }
+        if (*k == '=')
+          key_at = p, key_cut = p + strcspn(p, "\r\n");
       }
     }
     p = next;
   }
+  if (key_at)
+    at = key_at, cut = key_cut;
+  else if (header_end)
+    at = cut = header_end;  // insert right after the header
+  if (at && last_include && last_include >= at)
+    at = cut = NULL;
   size_t size = (end - text) + strlen(header) + line_len + 3 * strlen(nl) + 1;
   char *out = (char *)malloc(size), *o = out;
   if (!out)

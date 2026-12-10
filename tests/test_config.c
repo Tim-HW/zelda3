@@ -48,6 +48,30 @@ static void test_case_and_spaces(void) {
   CHECK(SetGives("[graphics]\n  tilt=35\n", "Tilt", 45, "[graphics]\nTilt = 45\n"));
 }
 
+// The parser reads top to bottom and the last value wins, so with the section repeated the save
+// must land where it is read last.
+static void test_repeated_section(void) {
+  CHECK(SetGives("[Graphics]\nOutputMethod = SDL\n[Sound]\nEnableAudio = 1\n[Graphics]\nTilt = 35\n", "Tilt", 45,
+                 "[Graphics]\nOutputMethod = SDL\n[Sound]\nEnableAudio = 1\n[Graphics]\nTilt = 45\n"));
+}
+
+static void test_key_in_both_sections(void) {
+  CHECK(SetGives("[Graphics]\nTilt = 35\n[Graphics]\nTilt = 40\n", "Tilt", 45, "[Graphics]\nTilt = 35\n[Graphics]\nTilt = 45\n"));
+}
+
+static void test_insert_after_last_header(void) {
+  CHECK(SetGives("[Graphics]\nA = 1\n[Sound]\nB = 1\n[Graphics]\nC = 1\n", "Tilt", 25,
+                 "[Graphics]\nA = 1\n[Sound]\nB = 1\n[Graphics]\nTilt = 25\nC = 1\n"));
+}
+
+// An include read after the written line could set the key again: write it at the very end.
+static void test_include_after_section(void) {
+  CHECK(SetGives("[Graphics]\nOutputMethod = OpenGL-2.5D\n!include zelda3.ini\n", "Tilt", 25,
+                 "[Graphics]\nOutputMethod = OpenGL-2.5D\n!include zelda3.ini\n[Graphics]\nTilt = 25\n"));
+  CHECK(SetGives("[Graphics]\nTilt = 35\n!include zelda3.ini\n", "Tilt", 45,
+                 "[Graphics]\nTilt = 35\n!include zelda3.ini\n[Graphics]\nTilt = 45\n"));
+}
+
 // Out-of-range values are clamped when read. ParseConfigFile registers default keys on every
 // call, so it runs only once per process.
 static void test_clamp(void) {
@@ -68,7 +92,8 @@ int main(void) {
   static const struct { const char *name; void (*fn)(void); } kTests[] = {
 #define T(f) { #f, f }
     T(test_replace), T(test_insert_in_section), T(test_append_section), T(test_other_section_untouched),
-    T(test_crlf), T(test_case_and_spaces), T(test_clamp),
+    T(test_crlf), T(test_case_and_spaces), T(test_repeated_section), T(test_key_in_both_sections),
+    T(test_insert_after_last_header), T(test_include_after_section), T(test_clamp),
 #undef T
   };
   int n = (int)(sizeof(kTests) / sizeof(kTests[0]));

@@ -152,12 +152,38 @@ static void test_wall_at_grid_edge(void) {
   CHECK(H(1, 5, 16, 16, 0, 0));
 }
 
+// Widest screen: kPpuExtraLeftRight (96) on each side of 256 px, 240 lines; the renderer's grid
+// is width / 8 + 2 + 2 * kMargin by height / 8 + 2 + 2 * kMargin.
+enum { kWidestGw = (256 + 2 * 96) / 8 + 2 + 2 * 12, kTallestGh = 240 / 8 + 2 + 2 * 12 };
+
 static void test_max_grid(void) {
   memset(&g_grid, 0, sizeof(g_grid));
-  g_grid.gw = 74, g_grid.gh = 56;  // widest aspect ratio, 240 lines
+  g_grid.gw = kWidestGw, g_grid.gh = kTallestGh;
+  CHECK(g_grid.gw == 82 && g_grid.gh == 56);
   CHECK(g_grid.gw * g_grid.gh <= kHeightGridMax);
-  Solve(37, 28, 1);
+  Solve(41, 28, 1);
   CHECK(AllEqual(0));
+}
+
+// Busiest layout at that size: a floor row, then a two-row cliff, repeated. Every column has a
+// cliff every three rows, more than the solver keeps (kMaxRuns ramps). The stripes are all the
+// same size, so the top one anchors the group at level 0 and Link's, nine cliffs down, is far
+// below: the camera snaps to it, and every level must stay within the caps around the camera
+// (24 below, 32 above, plus 16 for a wall on top).
+static void test_max_grid_striped(void) {
+  memset(&g_grid, 0, sizeof(g_grid));
+  g_grid.gw = kWidestGw, g_grid.gh = kTallestGh;
+  for (int y = 0; y < g_grid.gh; y++)
+    if (y % 3 != 0)
+      memset(&g_grid.attr[y * g_grid.gw], 0x01, g_grid.gw);
+  Solve(41, 27, 1);  // Link on the floor row in the middle
+  int cam = (int)Height_CameraLevel();
+  CHECK(cam == -144);
+  bool in_range = true;
+  for (int i = 0; i < g_grid.gw * g_grid.gh * 4; i++)
+    in_range &= g_out[i] >= cam - 24 && g_out[i] <= cam + 32 + 16;
+  CHECK(in_range);
+  CHECK(H(41, 27, -144, -144, -144, -144));  // Link's floor is at the camera level
 }
 
 int main(void) {
@@ -165,7 +191,7 @@ int main(void) {
 #define T(f) { #f, f }
     T(test_flat), T(test_cliff), T(test_cliff_lift), T(test_ledge_south), T(test_ledge_north),
     T(test_single_wall_row), T(test_pit), T(test_rise_cap), T(test_pocket_and_drop_cap),
-    T(test_cache_keeps_levels), T(test_cache_key_change), T(test_wall_at_grid_edge), T(test_max_grid),
+    T(test_cache_keeps_levels), T(test_cache_key_change), T(test_wall_at_grid_edge), T(test_max_grid), T(test_max_grid_striped),
 #undef T
   };
   int n = (int)(sizeof(kTests) / sizeof(kTests[0]));
