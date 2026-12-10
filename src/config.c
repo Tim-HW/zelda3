@@ -366,10 +366,10 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
                                                                         kOutputMethod_SDL;
       return true;
     } else if (StringEqualsNoCase(key, "Tilt")) {
-      g_config.tilt_25d = (uint8)strtol(value, (char**)NULL, 10);
+      g_config.tilt_25d = (uint8)IntMin(IntMax(strtol(value, (char**)NULL, 10), 1), 60);
       return true;
     } else if (StringEqualsNoCase(key, "DepthOfField")) {
-      g_config.depth_of_field = (uint8)strtol(value, (char**)NULL, 10);
+      g_config.depth_of_field = (uint8)IntMin(IntMax(strtol(value, (char**)NULL, 10), 0), 100);
       return true;
     } else if (StringEqualsNoCase(key, "LinearFiltering")) {
       return ParseBool(value, &g_config.linear_filtering);
@@ -543,41 +543,95 @@ void ParseConfigFile(const char *filename) {
   RegisterDefaultKeys();
 }
 
-// Rewrites the "key = ..." line in the config file the settings came from, keeping everything
-// else. Writes a temporary file and renames it over the original, so a failed write can't leave
-// a broken config. Returns false if the file or the line isn't there.
-bool SaveConfigValue(const char *key, int value) {
+// Length of the line at p without its line ending, and with trailing blanks trimmed.
+static size_t TrimmedLineLength(const char *p) {
+  size_t n = strcspn(p, "\r\n");
+  while (n && (p[n - 1] == ' ' || p[n - 1] == '\t')) n--;
+  return n;
+}
+
+char *ConfigTextSetValue(const char *text, const char *section, const char *key, int value) {
+  const char *nl = strstr(text, "\r\n") ? "\r\n" : "\n", *end = text + strlen(text);
+  char header[64], line[128];
+  snprintf(header, sizeof(header), "[%s]", section);
+  int line_len = snprintf(line, sizeof(line), "%s = %d", key, value);
+  // Find the section, then the key's line inside it (up to the next section).
+  const char *at = NULL, *cut = NULL;  // the text from at to cut is replaced
+  bool in_section = false, has_newline_before = true;
+  for (const char *p = text; p < end;) {
+    const char *next = p + strcspn(p, "\n");
+    next = next < end ? next + 1 : end;
+    const char *q = p;
+    while (*q == ' ' || *q == '\t') q++;
+    if (*q == '[') {
+      if (in_section)
+        break;  // left the section without finding the key
+      size_t n = TrimmedLineLength(q);
+      in_section = n == strlen(header) && StringStartsWithNoCase(q, header);
+      if (in_section) {
+        at = cut = next;  // insert right after the header
+        has_newline_before = next[-1] == '\n';
+      }
+    } else if (in_section) {
+      const char *k = StringStartsWithNoCase(q, key);
+      if (k) {
+        while (*k == ' ' || *k == '\t') k++;
+        if (*k == '=') {
+          at = p, cut = p + strcspn(p, "\r\n");
+          break;
+        }
+      }
+    }
+    p = next;
+  }
+  size_t size = (end - text) + strlen(header) + line_len + 3 * strlen(nl) + 1;
+  char *out = (char *)malloc(size), *o = out;
+  if (!out)
+    return NULL;
+  if (at && cut > at) {  // replace the key's line, keeping its line ending
+    o += sprintf(o, "%.*s%s", (int)(at - text), text, line);
+    strcpy(o, cut);
+  } else if (at) {  // insert after the section header
+    o += sprintf(o, "%.*s%s%s%s", (int)(at - text), text, has_newline_before ? "" : nl, line, nl);
+    strcpy(o, at);
+  } else {  // append the section
+    bool ends_with_newline = end == text || end[-1] == '\n';
+    sprintf(o, "%s%s%s%s%s%s", text, ends_with_newline ? "" : nl, header, nl, line, nl);
+  }
+  return out;
+}
+
+// Sets "key = value" in [section] of the config file the settings came from, keeping everything
+// else; adds the line (or the section) if it isn't there. Writes a temporary file and renames
+// it over the original, so a failed write can't leave a broken config. Returns false if the
+// file can't be read or written.
+bool SaveConfigValue(const char *section, const char *key, int value) {
   size_t length;
-  char *data = g_config_file ? (char *)ReadWholeFile(g_config_file, &length) : NULL, *line = data;
+  char *data = g_config_file ? (char *)ReadWholeFile(g_config_file, &length) : NULL;
   if (!data)
     return false;
-  for (; line < data + length; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : data + length) {
-    const char *p = line;
-    while (*p == ' ' || *p == '\t') p++;
-    if (!(p = StringStartsWithNoCase(p, key)))
-      continue;
-    while (*p == ' ' || *p == '\t') p++;
-    if (*p == '=')
-      break;
+  char *text = (char *)malloc(length + 1);
+  if (text) {
+    memcpy(text, data, length);
+    text[length] = 0;
   }
+  char *out = text ? ConfigTextSetValue(text, section, key, value) : NULL, tmp[1024];
   bool ok = false;
-  if (line < data + length) {
-    char *end = line + strcspn(line, "\r\n"), tmp[1024];
-    snprintf(tmp, sizeof(tmp), "%s.tmp", g_config_file);
-    FILE *f = fopen(tmp, "wb");
-    if (f) {
-      ok = fwrite(data, 1, line - data, f) == (size_t)(line - data) &&
-           fprintf(f, "%s = %d", key, value) > 0 &&
-           fwrite(end, 1, data + length - end, f) == (size_t)(data + length - end);
-      ok = (fclose(f) == 0) && ok;
-      if (ok && rename(tmp, g_config_file) != 0) {  // Windows won't rename over an existing file
-        remove(g_config_file);
-        ok = rename(tmp, g_config_file) == 0;
-      }
-      if (!ok)
-        remove(tmp);
+  snprintf(tmp, sizeof(tmp), "%s.tmp", g_config_file);
+  FILE *f = out ? fopen(tmp, "wb") : NULL;
+  if (f) {
+    size_t n = strlen(out);
+    ok = fwrite(out, 1, n, f) == n;
+    ok = (fclose(f) == 0) && ok;
+    if (ok && rename(tmp, g_config_file) != 0) {  // Windows won't rename over an existing file
+      remove(g_config_file);
+      ok = rename(tmp, g_config_file) == 0;
     }
+    if (!ok)
+      remove(tmp);
   }
+  free(out);
+  free(text);
   free(data);
   return ok;
 }

@@ -789,7 +789,7 @@ void OpenGL25DRenderer_CycleTilt() {
   next = next > 55 ? 15 : next;
   g_tilt_goal = next * 3.14159265f / 180.0f;
   g_config.tilt_25d = (uint8)next;
-  SaveConfigValue("Tilt", next);
+  SaveConfigValue("Graphics", "Tilt", next);
 }
 
 // Steps the depth-of-field blur through 0, 20, 40, 70, 100, wrapping around.
@@ -799,7 +799,7 @@ void OpenGL25DRenderer_CycleBlur() {
   while (i < countof(kSteps) && kSteps[i] <= g_config.depth_of_field)
     i++;
   g_config.depth_of_field = kSteps[i < countof(kSteps) ? i : 0];
-  SaveConfigValue("DepthOfField", g_config.depth_of_field);
+  SaveConfigValue("Graphics", "DepthOfField", g_config.depth_of_field);
 }
 
 void OpenGL25DRenderer_Create(struct RendererFuncs *funcs) {

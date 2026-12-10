@@ -29,11 +29,13 @@ $(RES): src/platform/win32/zelda3.rc
 	@$(WINDRES) $< -O coff -o $@
 
 # Unit tests: small programs that link only the code they test. make test builds and runs them.
-TESTS:=tests/test_height25d
+TESTS:=tests/test_height25d tests/test_config
 test: $(TESTS)
 	@for t in $(TESTS); do echo "== $$t"; ./$$t || exit 1; done
 tests/test_height25d: tests/test_height25d.c src/opengl25d_height.o
 	$(CC) $(CFLAGS) $^ -o $@ -lm
+tests/test_config: tests/test_config.c src/config.o src/util.o
+	$(CC) $(CFLAGS) $^ -o $@ $(SDLFLAGS)
 
 zelda3_assets.dat:
 	@echo "Extracting game resources"

@@ -112,6 +112,12 @@ enum {
 extern Config g_config;
 
 void ParseConfigFile(const char *filename);
-bool SaveConfigValue(const char *key, int value);
+// Returns a malloc'ed copy of text with "key = value" set inside [section]: an existing line
+// of that key in that section is replaced; otherwise the line goes right after the section
+// header; with no such section, "[section]" and the line are appended at the end.
+// Uses "\r\n" for inserted lines if text contains "\r\n", else "\n". Keys and section names
+// match case-insensitively; every other byte is kept.
+char *ConfigTextSetValue(const char *text, const char *section, const char *key, int value);
+bool SaveConfigValue(const char *section, const char *key, int value);
 int FindCmdForSdlKey(SDL_Keycode code, SDL_Keymod mod);
 int FindCmdForGamepadButton(int button, uint32 modifiers);
