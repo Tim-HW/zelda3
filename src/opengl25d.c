@@ -322,7 +322,7 @@ static const char kPostFs[] = CODE(
     col = col / 13.0 + glow / 12.0 * 0.9;
     col = pow(col, vec3(0.95)) * vec3(1.05, 1.0, 0.93);
     vec2 v = vUv - 0.5;
-    col *= 1.0 - 0.6 * dot(v, v);
+    col *= 1.0 - 0.2 * dot(v, v);  // vignette: corners 10% darker; stronger muddied the edges
     col = mix(raw, clamp(col, 0.0, 1.0), smoothstep(0.0, 1.0, uEffects));
     // HUD and text (BG3) stay flat and unblurred.
     if (texelFetch(uLayer, ivec2(vUv * vec2(textureSize(uLayer, 0))), 0).r == HUD_LAYER)
