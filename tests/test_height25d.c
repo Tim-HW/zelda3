@@ -14,14 +14,14 @@ static HeightGrid g_grid;
 static int16 g_out[kHeightGridMax * 4];
 
 // Map characters to tile attributes: '.' floor, '#' wall, 'v' ledge dropping south,
-// '^' ledge dropping north, 'o' pit.
+// '^' ledge dropping north, 'o' pit, '~' deep water, ',' shallow water.
 static void Fill(HeightGrid *g, const char *const *rows, int gh) {
   memset(g, 0, sizeof(*g));
   g->gw = (int)strlen(rows[0]), g->gh = gh;
   for (int y = 0; y < gh; y++)
     for (int x = 0; x < g->gw; x++) {
       char c = rows[y][x];
-      g->attr[y * g->gw + x] = c == '#' ? 0x01 : c == 'v' ? 0x29 : c == '^' ? 0x28 : c == 'o' ? 0x20 : 0x00;
+      g->attr[y * g->gw + x] = c == '#' ? 0x01 : c == 'v' ? 0x29 : c == '^' ? 0x28 : c == 'o' ? 0x20 : c == '~' ? 0x08 : c == ',' ? 0x09 : 0x00;
     }
 }
 
@@ -152,6 +152,23 @@ static void test_wall_at_grid_edge(void) {
   CHECK(H(1, 5, 16, 16, 0, 0));
 }
 
+// A wall line with deep water directly above and water below is a shoreline between two bands
+// of water (the terraces of a lava crater), not a wall: it lies flat at the lower band's
+// surface. A wall with ground on either side still stands, and so does one in shallow water or
+// with shallow water above (a bush or post in a swamp, or on a pond's north bank).
+static void test_wall_between_water(void) {
+  static const char *const rows[] = { ".......", "#######", "~~~~~,,", "#######", "~~~,.,~", "......." };
+  Fill(&g_grid, rows, 6);
+  Solve(2, 0, 1);
+  CHECK(H(2, 1, 16, 16, 0, 0));  // rim: ground above
+  CHECK(H(2, 2, -6, -6, 0, 0));
+  CHECK(H(2, 3, -6, -6, 0, 0));  // shoreline, deep water below
+  CHECK(H(3, 3, -2, -2, 0, 0));  // shoreline, shallow water below
+  CHECK(H(4, 3, 16, 16, 0, 0));  // ground below
+  CHECK(H(5, 3, 16, 16, 0, 0));  // shallow water above and below
+  CHECK(H(6, 3, 16, 16, 0, 0));  // shallow water above
+}
+
 // Widest screen: kPpuExtraLeftRight (96) on each side of 256 px, 240 lines; the renderer's grid
 // is width / 8 + 2 + 2 * kMargin by height / 8 + 2 + 2 * kMargin.
 enum { kWidestGw = (256 + 2 * 96) / 8 + 2 + 2 * 12, kTallestGh = 240 / 8 + 2 + 2 * 12 };
@@ -191,7 +208,7 @@ int main(void) {
 #define T(f) { #f, f }
     T(test_flat), T(test_cliff), T(test_cliff_lift), T(test_ledge_south), T(test_ledge_north),
     T(test_single_wall_row), T(test_pit), T(test_rise_cap), T(test_pocket_and_drop_cap),
-    T(test_cache_keeps_levels), T(test_cache_key_change), T(test_wall_at_grid_edge), T(test_max_grid), T(test_max_grid_striped),
+    T(test_cache_keeps_levels), T(test_cache_key_change), T(test_wall_at_grid_edge), T(test_wall_between_water), T(test_max_grid), T(test_max_grid_striped),
 #undef T
   };
   int n = (int)(sizeof(kTests) / sizeof(kTests[0]));

@@ -25,6 +25,7 @@ static void InitHeightTable() {
 
 static bool IsLedge(uint8 a) { return a >= 0x28 && a <= 0x2f; }
 static bool IsBarrier(uint8 a) { return g_attr_height[a] >= 16 || IsLedge(a); }
+static bool IsWater(uint8 a) { return a == 0x08 || a == 0x09; }
 
 // Ground levels: tiles split into walkable regions separated by barriers. Scanning each column,
 // a barrier run between two regions says which one is higher: ledges by their direction
@@ -249,6 +250,9 @@ void Height_Solve(const HeightGrid *g, float lift, int16 *out) {
   // Stand those rows up (shift = height, like cliff faces) and put the rows above on top of them.
   // The top's shift grows from the ground behind to the face height, so it meets both without
   // a gap. Runs with ledges belong to the cliff solver; ramps below override this.
+  // A run with deep water directly above and water below is the shore between two bands of
+  // water (the terraces of a lava crater), not a wall: it lies flat at the lower band's surface.
+  // With shallow water above it is a bush or post (in a swamp, on a pond's bank) and stands.
   for (int x = 0; x < gw; x++) {
     for (int y = 0; y < gh; y++) {
       if (!IsBarrier(attr[y * gw + x]) || (y > 0 && IsBarrier(attr[(y - 1) * gw + x])))
@@ -258,7 +262,14 @@ void Height_Solve(const HeightGrid *g, float lift, int16 *out) {
       for (; y1 < gh && IsBarrier(attr[y1 * gw + x]); y1++)
         ledge |= IsLedge(attr[y1 * gw + x]);
       int below = y1 < gh ? g_grid_region[y1 * gw + x] : kRegionNone, n = y1 - y;
-      if (!ledge && below != kRegionNone && n >= 2) {
+      if (!ledge && y > 0 && attr[(y - 1) * gw + x] == 0x08 && y1 < gh && IsWater(attr[y1 * gw + x])) {
+        int base = g_region_level[below], h = base + g_attr_height[attr[y1 * gw + x]];
+        for (int k = y; k < y1; k++) {
+          int i = k * gw + x;
+          g_grid_top[i] = g_grid_bot[i] = (int16)h;
+          g_grid_shift[i] = g_grid_shift_bot[i] = (int16)base;
+        }
+      } else if (!ledge && below != kRegionNone && n >= 2) {
         int face = n >= 4 ? 2 : 1, m = n - face, base = g_region_level[below], top = base + 8 * face;
         int behind = y > 0 && g_grid_region[(y - 1) * gw + x] != kRegionNone ? g_region_level[g_grid_region[(y - 1) * gw + x]] : base;
         for (int k = y; k < y1; k++) {
