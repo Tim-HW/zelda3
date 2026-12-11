@@ -13,7 +13,9 @@ static bool g_table_ready;
 static void InitHeightTable() {
   static const uint8 kWall[] = { 0x01, 0x02, 0x03, 0x26, 0x27, 0x43,
     0x10, 0x11, 0x12, 0x13, 0x18, 0x19, 0x1a, 0x1b };  // solid and diagonal walls
-  static const uint8 kLow[] = { 0x46, 0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57,  // plaque, liftables, rocks
+  // Bushes, rocks and signs (0x50-0x57) stay flat: their art is round, and a raised square
+  // block shows the grass of the tile's corners as pale faces around them.
+  static const uint8 kLow[] = { 0x46,  // plaque
     0x58, 0x59, 0x5a, 0x5b, 0x5c, 0x5d };  // chests
   for (size_t i = 0; i < countof(kWall); i++) g_attr_height[kWall[i]] = 16;
   for (size_t i = 0; i < countof(kLow); i++) g_attr_height[kLow[i]] = 8;
