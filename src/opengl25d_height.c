@@ -43,7 +43,7 @@ static bool IsWater(uint8 a) { return a == 0x08 || a == 0x09; }
 // kMaxDrop/kMaxRise: levels are capped around Link; long chains of guesses add up otherwise.
 // kMaxFace: indoors, a barrier run taller than this (in tiles) is the void between two rooms,
 // not a cliff: it says nothing about levels and stands as a wall, not a ramp.
-enum { kMaxDrop = 24, kMaxRise = 32, kMaxFace = 8, kCamSettle = 3, kMinRegion = 4, kGridMax = kHeightGridMax, kMaxEdges = 256, kMaxRuns = 1024, kRegionNone = -1 };
+enum { kMaxDrop = 24, kMaxRise = 32, kMaxFace = 8, kMinRegion = 4, kGridMax = kHeightGridMax, kMaxEdges = 256, kMaxRuns = 1024, kRegionNone = -1 };
 
 typedef struct LevelEdge { int16 a, b; int sum, n; } LevelEdge;  // level(a) - level(b) ~ sum / n
 typedef struct Ramp { int16 x, y0, y1, a, b; } Ramp;
@@ -54,7 +54,6 @@ static int16 g_stack[kGridMax], g_region_level[kGridMax], g_region_size[kGridMax
 static LevelEdge g_edges[kMaxEdges];
 static Ramp g_ramps[kMaxRuns];
 static float g_cam_level;  // ground level under Link, eased; the camera follows it
-static int g_cam_far;      // frames the ground under Link has been far from g_cam_level
 
 static void AddEdge(int *n, int a, int b, int d) {
   for (int i = 0; i < *n; i++) {
@@ -160,7 +159,6 @@ static void SolveLevels(int regions, int nedges, int gx0, int gy0, int gw, int g
 void Height_Reset(void) {
   g_cache_key = -1;
   g_cam_level = 0;
-  g_cam_far = kCamSettle;
 }
 
 float Height_CameraLevel(void) {
@@ -216,7 +214,6 @@ void Height_Solve(const HeightGrid *g, float lift, int16 *out) {
   }
   if (g->cache_key != g_cache_key) {
     g_cache_key = g->cache_key;
-    g_cam_far = kCamSettle;  // new place: go straight to Link's ground
     for (int i = 0; i < kCacheTiles * kCacheTiles; i++)
       g_level_cache[i] = INT16_MIN;
   }
@@ -231,12 +228,7 @@ void Height_Solve(const HeightGrid *g, float lift, int16 *out) {
   int lx = g->link_gx, ly = g->link_gy;
   if (lx >= 0 && lx < gw && ly >= 0 && ly < gh && g_grid_region[ly * gw + lx] != kRegionNone) {
     float target = g_region_level[g_grid_region[ly * gw + lx]];
-    // A big change moves the camera at once, but only once it has lasted a few frames: on the
-    // frame an area transition finishes, the grid can read one frame of the wrong ground.
-    if (fabsf(target - g_cam_level) <= 64)
-      g_cam_far = 0, g_cam_level += (target - g_cam_level) * 0.15f;
-    else if (++g_cam_far >= kCamSettle)
-      g_cam_far = 0, g_cam_level = target;
+    g_cam_level = fabsf(target - g_cam_level) > 64 ? target : g_cam_level + (target - g_cam_level) * 0.15f;
   }
   // Cap levels around Link. Ground far below moves back and uncovers rows the screen never drew;
   // ground far above moves forward over what is in front of it.

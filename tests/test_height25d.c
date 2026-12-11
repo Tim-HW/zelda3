@@ -244,31 +244,12 @@ static void test_max_grid_striped(void) {
   CHECK(H(41, 27, -144, -144, -144, -144));  // Link's floor is at the camera level
 }
 
-// Ground 80 px apart (a 10-tile cliff): the camera goes to a big change only once it has
-// lasted kCamSettle frames, so one frame of wrong ground doesn't jolt the view. A new place
-// (here the first solve) moves it at once.
-static void test_camera_waits_on_big_change(void) {
-  static const char *const rows[] = { "....", "....", "....", "####", "####", "####", "####", "####",
-                                      "####", "####", "####", "####", "####", "....", "....", "...." };
-  Fill(&g_grid, rows, 16);
-  Solve(1, 14, 1);
-  float low = Height_CameraLevel();
-  Solve(1, 1, 1);  // Link's ground is 80 higher: hold
-  CHECK(Height_CameraLevel() == low);
-  Solve(1, 14, 1);  // one frame only: still where it was
-  CHECK(Height_CameraLevel() == low);
-  Solve(1, 1, 1), Solve(1, 1, 1);
-  CHECK(Height_CameraLevel() == low);
-  Solve(1, 1, 1);  // third frame in a row: go
-  CHECK(Height_CameraLevel() == low + 80);
-}
-
 int main(void) {
   static const struct { const char *name; void (*fn)(void); } kTests[] = {
 #define T(f) { #f, f }
     T(test_flat), T(test_cliff), T(test_cliff_lift), T(test_ledge_south), T(test_ledge_north),
     T(test_single_wall_row), T(test_pit), T(test_rise_cap), T(test_pocket_and_drop_cap),
-    T(test_cache_keeps_levels), T(test_cache_key_change), T(test_wall_at_grid_edge), T(test_wall_between_water), T(test_pocket_in_wall), T(test_void_between_rooms), T(test_max_grid), T(test_max_grid_striped), T(test_camera_waits_on_big_change),
+    T(test_cache_keeps_levels), T(test_cache_key_change), T(test_wall_at_grid_edge), T(test_wall_between_water), T(test_pocket_in_wall), T(test_void_between_rooms), T(test_max_grid), T(test_max_grid_striped),
 #undef T
   };
   int n = (int)(sizeof(kTests) / sizeof(kTests[0]));
