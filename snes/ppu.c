@@ -966,12 +966,15 @@ static void PpuDrawWholeLine(Ppu *ppu, uint y) {
     }
   }
   if (ppu->bgOnlyBuffer) {
-    uint8 *org_buffer = ppu->renderBuffer, org_enabled = ppu->screenEnabled[0];
+    uint8 *org_buffer = ppu->renderBuffer, org_enabled = ppu->screenEnabled[0], org_math = ppu->mathEnabled;
     ppu->renderBuffer = ppu->bgOnlyBuffer;
     ppu->screenEnabled[0] &= ~0x14;  // hide OBJ and BG3 on the main screen
+    if (ppu->bgOnlyNoMath)
+      ppu->mathEnabled = 0;
     PpuDrawWholeLineInner(ppu, y);
     ppu->renderBuffer = org_buffer;
     ppu->screenEnabled[0] = org_enabled;
+    ppu->mathEnabled = org_math;
   }
 }
 

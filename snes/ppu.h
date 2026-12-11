@@ -54,9 +54,11 @@ struct Ppu {
   uint8_t *renderBuffer;
   // Optional, same layout as renderBuffer (layerBuffer has 1 byte per pixel).
   // layerBuffer gets the winning layer of each pixel (0-2 BG1-3, 4 OBJ, 5 backdrop).
-  // bgOnlyBuffer gets the main screen drawn without OBJ and BG3.
+  // bgOnlyBuffer gets the main screen drawn without OBJ and BG3, and with bgOnlyNoMath without
+  // color math (a dark room's darkness).
   uint8_t *layerBuffer;
   uint8_t *bgOnlyBuffer;
+  bool bgOnlyNoMath;
   // Optional, 512 entries indexed by OAM char (with name table bit). Pixels from a sprite whose
   // char has a non-zero tag get layer id 7 in layerBuffer instead of 4.
   const uint8_t *objCharTag;

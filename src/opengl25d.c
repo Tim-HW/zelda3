@@ -36,6 +36,14 @@ enum { kMaxLights = 16, kMaxBlobs = 32 };
     } \
     return sum; \
   } \
+  /* How far into some light's reach p is: 1 within half its radius, fading to 0 at the radius. */ \
+  /* Measured along the ground, so walls next to the light don't take more of it than the floor. */ \
+  float LightReach(vec3 p) { \
+    float reach = 0.0; \
+    for (int i = 0; i < uNumLights; i++) \
+      reach = max(reach, smoothstep(0.0, 0.5, 1.0 - length(uLightPos[i].xz - p.xz) / uLightPos[i].w)); \
+    return reach; \
+  } \
 )
 
 void OpenGLRenderer_Create(struct RendererFuncs *funcs, bool use_opengl_es);
@@ -211,6 +219,7 @@ static const char kTerrainFs[] = "#version 330 core\n" LIGHTS_GLSL GLSL(
   uniform isampler2D uHeight;
   uniform vec2 uFrac, uScreen, uScroll;
   uniform float uAmbient, uTime;
+  uniform float uDark;  // dark room: how bright the game keeps what no light reaches (1 = not dark)
   uniform int uNumBlobs;
   uniform float uBlobStrength;
   uniform vec4 uBlobs[32];  // ground ellipses: center x, z, radius x, z
@@ -261,6 +270,10 @@ static const char kTerrainFs[] = "#version 330 core\n" LIGHTS_GLSL GLSL(
       light *= 1.0 - uBlobStrength * smoothstep(1.0, 0.3, length(d));
     }
     FragColor = vec4(mix((tex + glint * vec3(0.9, 0.95, 1.0)) * light, BACKGROUND, fog), 1.0);
+    // The game darkens the room outside a circle it draws around Link in screen space. uColor
+    // comes without the darkness, and it is put back here around the 3D lights instead.
+    if (uDark < 1.0)
+      FragColor.rgb *= mix(uDark, 1.0, LightReach(vPos));
   }
 );
 
@@ -471,6 +484,9 @@ static void BeginDraw(int width, int height, uint8 **pixels, int *pitch) {
   ppu->layerBuffer = g_layer;
   ppu->bgOnlyBuffer = g_bg_only;
   ppu->objCharTag = g_obj_tags;
+  // A dark room subtracts white from the whole picture, except where a light cone (a subscreen
+  // layer that follows Link) holds it back. The ground texture gets the room without that.
+  ppu->bgOnlyNoMath = player_is_indoors && dung_want_lights_out;
   BuildHeightMap();
 }
 
@@ -591,7 +607,9 @@ static void CollectLights(Lights *l) {
     }
     AddWallTorches(l);
     if (dung_want_lights_out && link_item_torch)  // the lamp lights up dark rooms around Link
-      AddLight(l, link_x_coord + 8, link_y_coord + 12, 20, 0.5f, 0.4f, 0.25f, 80);
+      // Half bright about where the game's circle ends: sprites past it are dark in the game's
+      // picture, and lit ground there would show them as black shapes.
+      AddLight(l, link_x_coord + 8, link_y_coord + 12, 20, 0.3f, 0.24f, 0.15f, 52);
   }
   for (int k = 0; k < 16; k++) {  // enemy fire and sparks
     if (!sprite_state[k])
@@ -611,6 +629,30 @@ static void CollectLights(Lights *l) {
     else if (type == 0x33 || type == 0x3a)  // explosions
       AddLight(l, wx + 8, wy + 8, 12, 1.5f, 0.9f, 0.4f, 128);
   }
+}
+
+// How bright a dark room stays away from Link, as a fraction of the room without darkness:
+// compares the game's picture with the darkness-free background over the ground far from Link.
+// Lighting torches brightens the whole room; once the game drops the darkness this is 1.
+static float RoomDarkness(void) {
+  static float dark = 1.0f;
+  if (!g_zenv.ppu->bgOnlyNoMath)
+    return dark = 1.0f;
+  int lx = (int16)(link_x_coord - BG2HOFS_copy) + g_zenv.ppu->extraLeftRight + 8;
+  int ly = (int16)(link_y_coord - BG2VOFS_copy) + 12;
+  uint32 sum_game = 0, sum_bg = 0, n = 0;
+  for (int y = 0; y < g_h; y += 2) {
+    for (int x = 0; x < g_w; x += 2) {
+      int i = y * g_w + x;
+      if (g_layer[i] > 1 || (x - lx) * (x - lx) + (y - ly) * (y - ly) < 64 * 64)
+        continue;  // only BG1/BG2 ground, outside the circle
+      const uint8 *a = &g_pixels[i * 4], *b = &g_bg_only[i * 4];
+      sum_game += a[0] + a[1] * 2 + a[2], sum_bg += b[0] + b[1] * 2 + b[2], n++;
+    }
+  }
+  if (n > 500 && sum_bg > 0)  // otherwise too little to go on: keep the last value
+    dark = fminf((float)sum_game / sum_bg, 1.0f);
+  return dark;
 }
 
 static void SetLights(GLuint prog, const Lights *l) {
@@ -756,6 +798,7 @@ static void EndDraw() {
     glUniform2f(glGetUniformLocation(g_prog_terrain, "uScroll"), (float)g_scroll_x, (float)g_scroll_y);
     glUniform1f(glGetUniformLocation(g_prog_terrain, "uTime"), (float)(frames++ / 60.0));
     glUniform1f(glGetUniformLocation(g_prog_terrain, "uAmbient"), player_is_indoors ? 0.55f : 0.7f);
+    glUniform1f(glGetUniformLocation(g_prog_terrain, "uDark"), RoomDarkness());
     Bind(g_prog_terrain, "uColor", 0, g_tex_bg);
     Bind(g_prog_terrain, "uFull", 2, g_tex_color);
     Bind(g_prog_terrain, "uLayer", 3, g_tex_layer);
