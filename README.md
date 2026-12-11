@@ -55,7 +55,9 @@ saves headless (no window, Mesa software GL); they need `zelda3_assets.dat` from
 `python3 other/compare_25d.py [--base REV]` shows what a change did to the picture: per save it
 prints how many height cells and pixels differ from `REV` (default `HEAD`) and writes
 base | new | diff images with an `index.html` to a temp dir. Add `--expect-same` to fail on
-any difference, for refactors. `make test` runs the unit tests for the height solver
+any difference, for refactors. Besides the saves it checks three dark rooms, reached by playing
+a save's replay: `SAVE@FRAME` picks a drawn frame of it (replays play in turbo, drawing one
+frame in 128). `make test` runs the unit tests for the height solver
 (`tests/test_height25d.c`); they need no ROM.
 
 ## Building

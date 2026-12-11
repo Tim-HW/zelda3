@@ -9,7 +9,9 @@ Runs headless (SDL offscreen driver, Mesa software GL). Needs zelda3_assets.dat 
 root (run make once first). Screenshots stay on your machine: they show the game's graphics.
 
 usage: python3 other/compare_25d.py [--base REV] [--frames N] [--out DIR] [--expect-same] [SLOT ...]
-       SLOT is a reference save index (0-12, see saves/ref); default 0-11
+       SLOT is a reference save index (0-12, see saves/ref), or SAVE@FRAME to play that save's
+       replay (turbo: one frame drawn in 128) and shoot at that drawn frame. The default is
+       0-11 plus DARK_ROOMS: none of the saves starts in a dark room.
 """
 import argparse, html, os, shutil, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -25,7 +27,7 @@ START_HOOK = r'''  static int z3_cmp_frame, z3_cmp_shoot;
   { const char *slot = getenv("Z3_CMP_SLOT");
     if (slot) {
       if (++z3_cmp_frame == 5)
-        SaveLoadSlot(kSaveLoad_Load, 256 + atoi(slot));
+        SaveLoadSlot(getenv("Z3_CMP_REPLAY") ? kSaveLoad_Replay : kSaveLoad_Load, 256 + atoi(slot));
       if (z3_cmp_frame == 5 + atoi(getenv("Z3_CMP_FRAMES"))) {
         FILE *f = fopen("heights.txt", "w");
         int tw = g_height ? g_tw : 0, th = g_height ? g_th : 0;
@@ -57,6 +59,10 @@ END_HOOK = r'''  if (z3_cmp_shoot) {
 '''
 
 
+# Replay frames in dark rooms (lamp only; lamp with an enemy nearby; torches partly lit).
+DARK_ROOMS = ['5@400', '4@280', '0@265']
+
+
 def build(work, rev):
   z3harness.prepare(work, rev)
   z3harness.patch(work, TARGET, START_MARKER, START_HOOK, 'after')
@@ -69,7 +75,12 @@ def run(work, slot, frames, raw, name):
   for f in ('heights.txt', 'shot.ppm'):
     if os.path.exists(os.path.join(work, f)):
       os.remove(os.path.join(work, f))
-  r = z3harness.run(work, {'Z3_CMP_SLOT': str(slot), 'Z3_CMP_FRAMES': str(frames)})
+  save, _, at = slot.partition('@')
+  env = {'Z3_CMP_SLOT': save, 'Z3_CMP_FRAMES': at or str(frames)}
+  if at:
+    env['Z3_CMP_REPLAY'] = '1'
+  r = z3harness.run(work, env)
+  slot = slot.replace('@', 'r')  # file names
   heights = os.path.join(work, 'heights.txt')
   if r.returncode or not os.path.exists(heights):
     sys.exit(f'save {slot} ({name}) run failed (exit {r.returncode}):\n{r.stderr[-2000:]}')
@@ -110,8 +121,12 @@ def main():
   ap.add_argument('-f', '--frames', type=int, default=300, help='frames to run after loading (default 300)')
   ap.add_argument('--out', help='output directory (default: a new temp dir)')
   ap.add_argument('--expect-same', action='store_true', help='exit 1 if any save differs')
-  ap.add_argument('slots', nargs='*', type=int, default=list(range(12)))
+  ap.add_argument('slots', nargs='*', default=[str(i) for i in range(12)] + DARK_ROOMS)
   args = ap.parse_args()
+  for slot in args.slots:
+    save, at, frame = slot.partition('@')
+    if not save.isdigit() or (at and not frame.isdigit()):
+      ap.error(f'bad slot {slot!r}: want SAVE or SAVE@FRAME')
   out = args.out or tempfile.mkdtemp(prefix='z3compare_')
   raw = os.path.join(out, 'raw')
   os.makedirs(raw, exist_ok=True)
@@ -133,7 +148,7 @@ def main():
           changed_cells = sum(x != y for x, y in zip(cells_a, cells_b))
         image = None
         if on_a and on_b:
-          image = f'slot{slot}.png'
+          image = f'slot{slot.replace("@", "r")}.png'
           percent = compare_images(shot_a, shot_b, os.path.join(out, image))
           line = f'save {slot}: heights {changed_cells} of {len(cells_b)} cells differ, pixels {percent:.1f}% differ'
           same = changed_cells == 0 and percent == 0
