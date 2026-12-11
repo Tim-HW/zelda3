@@ -700,6 +700,12 @@ static void SetBlobShadows(GLuint prog, const Rect *rects, int n, const Lights *
 static void DrawSprites(Camera *cam, const Lights *lights, const Rect *rects, int n) {
   static float verts[kMaxQuads * 6 * 5];
   float *v = verts;
+  // Stand sprites halfway between upright (like walls) and facing the camera. Facing the camera
+  // keeps the pixel art unsquashed but makes characters ~1.75x as tall as the walls next to them
+  // (at 35 degrees); upright keeps the flat game's proportions but squashes the art to ~57%.
+  // Halfway: ~88% tall. Eased in with the tilt, so the flat view still matches the flat game.
+  float lean = 0.5f * Lift(), uy = lean + (1 - lean) * cam->up[1], uz = (1 - lean) * cam->up[2], ul = sqrtf(uy * uy + uz * uz);
+  uy /= ul, uz /= ul;
   for (int i = 0; i < n; i++) {
     Rect r = rects[i];
     int fx = IntMin(IntMax((r.x0 + r.x1) / 2, 0), g_w - 1), fy = IntMin(IntMax(r.y1 - 1, 0), g_h - 1);
@@ -712,10 +718,9 @@ static void DrawSprites(Camera *cam, const Lights *lights, const Rect *rects, in
     static const int kOrder[6] = { 0, 2, 1, 1, 2, 3 };
     for (int k = 0; k < 6; k++) {
       int c = kOrder[k];
-      // lean the sprite to face the camera: offset along the camera's up vector
       *v++ = cx[c] - g_w * 0.5f;
-      *v++ = ground + cy[c] * cam->up[1];
-      *v++ = bz + cy[c] * cam->up[2];
+      *v++ = ground + cy[c] * uy;
+      *v++ = bz + cy[c] * uz;
       *v++ = cx[c] / g_w;
       *v++ = (r.y1 - cy[c]) / g_h;
     }
