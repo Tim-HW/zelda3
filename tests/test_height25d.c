@@ -244,12 +244,30 @@ static void test_max_grid_striped(void) {
   CHECK(H(41, 27, -144, -144, -144, -144));  // Link's floor is at the camera level
 }
 
+// A tile on screen last frame glides to new heights, a quarter of the way each frame; with the glide
+// off (a skipped frame) it shows the new height at once.
+static void test_glide(void) {
+  static const char *const rows[] = { "....", "....", "....", "....", "....", "....",
+                                      "....", "....", "....", "....", "....", "...." };
+  Fill(&g_grid, rows, 12);
+  Solve(1, 9, 1);
+  Fill(&g_grid, kCliff, 12);
+  g_grid.glide = 0.25f;
+  Solve(1, 9, 1);
+  CHECK(H(1, 1, 4, 4, 4, 4));
+  Solve(1, 9, 1);
+  CHECK(H(1, 1, 7, 7, 7, 7));
+  g_grid.glide = 0;
+  Solve(1, 9, 1);
+  CHECK(H(1, 1, 16, 16, 16, 16));
+}
+
 int main(void) {
   static const struct { const char *name; void (*fn)(void); } kTests[] = {
 #define T(f) { #f, f }
     T(test_flat), T(test_cliff), T(test_cliff_lift), T(test_ledge_south), T(test_ledge_north),
     T(test_single_wall_row), T(test_pit), T(test_rise_cap), T(test_pocket_and_drop_cap),
-    T(test_cache_keeps_levels), T(test_cache_key_change), T(test_wall_at_grid_edge), T(test_wall_between_water), T(test_pocket_in_wall), T(test_void_between_rooms), T(test_max_grid), T(test_max_grid_striped),
+    T(test_cache_keeps_levels), T(test_cache_key_change), T(test_wall_at_grid_edge), T(test_wall_between_water), T(test_pocket_in_wall), T(test_void_between_rooms), T(test_max_grid), T(test_max_grid_striped), T(test_glide),
 #undef T
   };
   int n = (int)(sizeof(kTests) / sizeof(kTests[0]));

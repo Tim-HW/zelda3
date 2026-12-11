@@ -100,6 +100,11 @@ static int16 g_level_cache[kCacheTiles * kCacheTiles];
 static int g_cache_key = -1;
 static int16 g_region_group[kGridMax], g_group_base[kGridMax];
 static int16 g_vote_d[kGridMax][kVotes], g_vote_n[kGridMax][kVotes];
+// What each world tile showed last frame (height top/bottom, shift top/bottom, before lift), and
+// the frame it was shown in. A tile on screen in the previous frame glides to its new heights,
+// so new information (a cliff coming into view, two areas linking up) never pops the ground.
+static float g_shown[kCacheTiles * kCacheTiles][4];
+static uint32 g_shown_frame[kCacheTiles * kCacheTiles], g_frame = 2;
 
 static int16 *CachedLevel(int tx, int ty) {
   return &g_level_cache[(ty & (kCacheTiles - 1)) * kCacheTiles + (tx & (kCacheTiles - 1))];
@@ -158,6 +163,7 @@ static void SolveLevels(int regions, int nedges, int gx0, int gy0, int gw, int g
 
 void Height_Reset(void) {
   g_cache_key = -1;
+  g_frame += 2;
   g_cam_level = 0;
 }
 
@@ -214,6 +220,7 @@ void Height_Solve(const HeightGrid *g, float lift, int16 *out) {
   }
   if (g->cache_key != g_cache_key) {
     g_cache_key = g->cache_key;
+    g_frame += 2;  // nothing shown so far is in this coordinate space
     for (int i = 0; i < kCacheTiles * kCacheTiles; i++)
       g_level_cache[i] = INT16_MIN;
   }
@@ -322,14 +329,24 @@ void Height_Solve(const HeightGrid *g, float lift, int16 *out) {
       g_grid_shift[i] = INT16_MIN;  // shift equals height on faces
     }
   }
+  g_frame++;
   for (int j = 0; j < gh; j++) {
     for (int i = 0; i < gw; i++) {
       int gi = j * gw + i;
       int16 *o = &out[gi * 4];
       int16 st = g_grid_shift[gi] == INT16_MIN ? g_grid_top[gi] : g_grid_shift[gi];
       int16 sb = g_grid_shift[gi] == INT16_MIN ? g_grid_bot[gi] : g_grid_shift_bot[gi];
-      o[0] = (int16)lroundf(g_grid_top[gi] * lift), o[1] = (int16)lroundf(g_grid_bot[gi] * lift);
-      o[2] = (int16)lroundf(st * lift), o[3] = (int16)lroundf(sb * lift);
+      float t[4] = { g_grid_top[gi], g_grid_bot[gi], st, sb };
+      int w = ((gy0 + j) & (kCacheTiles - 1)) * kCacheTiles + ((gx0 + i) & (kCacheTiles - 1));
+      float *d = g_shown[w];
+      bool seen = g->glide > 0 && g_shown_frame[w] == g_frame - 1;  // else new on screen: no glide
+      for (int k = 0; k < 4; k++) {
+        d[k] = seen ? d[k] + (t[k] - d[k]) * g->glide : t[k];
+        if (fabsf(t[k] - d[k]) < 0.5f)
+          d[k] = t[k];
+        o[k] = (int16)lroundf(d[k] * lift);
+      }
+      g_shown_frame[w] = g_frame;
     }
   }
 }

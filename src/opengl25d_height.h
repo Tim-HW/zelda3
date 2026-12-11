@@ -13,6 +13,7 @@ typedef struct HeightGrid {
   int cache_key;         // coordinate space; a change forgets cached levels
   bool indoors;          // in a dungeon or house: tall wall runs are the void between rooms
   int link_gx, link_gy;  // Link's cell; may lie outside the grid
+  float glide;           // 0: show solved heights at once; else the part of a change shown per frame
   uint8 attr[kHeightGridMax];  // tile attributes, row-major
 } HeightGrid;
 
