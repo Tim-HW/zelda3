@@ -278,7 +278,8 @@ void Height_Solve(const HeightGrid *g, float lift, int16 *out) {
   // Walls and other obstacles: in the 3/4 view their lowest rows are the painted front face.
   // Stand those rows up (shift = height, like cliff faces) and put the rows above on top of them.
   // The top's shift grows from the ground behind to the face height, so it meets both without
-  // a gap. Runs with ledges belong to the cliff solver; ramps below override this.
+  // a gap. Where a cliff joins two different levels, its ramp below overrides this; a run with a
+  // ledge on top and the same level on both sides (a room's back wall) stands like any wall.
   // A run with deep water directly above and water below is the shore between two bands of
   // water (the terraces of a lava crater), not a wall: it lies flat at the lower band's surface.
   // With shallow water above it is a bush or post (in a swamp, on a pond's bank) and stands.
@@ -298,7 +299,7 @@ void Height_Solve(const HeightGrid *g, float lift, int16 *out) {
           g_grid_top[i] = g_grid_bot[i] = (int16)h;
           g_grid_shift[i] = g_grid_shift_bot[i] = (int16)base;
         }
-      } else if (!ledge && below != kRegionNone && n >= 2) {
+      } else if (below != kRegionNone && n >= 2) {
         int face = n >= 4 ? 2 : 1, m = n - face, base = g_region_level[below], top = base + 8 * face;
         int behind = y > 0 && g_grid_region[(y - 1) * gw + x] != kRegionNone ? g_region_level[g_grid_region[(y - 1) * gw + x]] : base;
         for (int k = y; k < y1; k++) {

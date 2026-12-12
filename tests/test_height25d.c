@@ -210,6 +210,17 @@ static void test_void_between_rooms(void) {
   CHECK(H(1, 0, 32, 32, 32, 32));  // outdoors: a cliff, as high as the cap allows
 }
 
+// A wall topped by a ledge, with the same level on both sides (the back wall of a dungeon room):
+// no cliff ramps it, so it stands like any wall, its bottom row the painted face. Raised flat
+// instead, its front edge became a 16 px face of one stretched pixel row: a black band.
+static void test_ledge_topped_wall(void) {
+  static const char *const rows[] = { "....", "....", "....", "....", ".^^^", ".###", ".###", "....", "....", "...." };
+  Fill(&g_grid, rows, 10);
+  Solve(2, 8, 1);
+  CHECK(H(2, 6, 8, 0, 8, 0));  // painted face, standing up
+  CHECK(H(2, 8, 0, 0, 0, 0));
+}
+
 // Widest screen: kPpuExtraLeftRight (96) on each side of 256 px, 240 lines; the renderer's grid
 // is width / 8 + 2 + 2 * kMargin by height / 8 + 2 + 2 * kMargin.
 enum { kWidestGw = (256 + 2 * 96) / 8 + 2 + 2 * 12, kTallestGh = 240 / 8 + 2 + 2 * 12 };
@@ -267,7 +278,7 @@ int main(void) {
 #define T(f) { #f, f }
     T(test_flat), T(test_cliff), T(test_cliff_lift), T(test_ledge_south), T(test_ledge_north),
     T(test_single_wall_row), T(test_pit), T(test_rise_cap), T(test_pocket_and_drop_cap),
-    T(test_cache_keeps_levels), T(test_cache_key_change), T(test_wall_at_grid_edge), T(test_wall_between_water), T(test_pocket_in_wall), T(test_void_between_rooms), T(test_max_grid), T(test_max_grid_striped), T(test_glide),
+    T(test_cache_keeps_levels), T(test_cache_key_change), T(test_wall_at_grid_edge), T(test_wall_between_water), T(test_pocket_in_wall), T(test_void_between_rooms), T(test_ledge_topped_wall), T(test_max_grid), T(test_max_grid_striped), T(test_glide),
 #undef T
   };
   int n = (int)(sizeof(kTests) / sizeof(kTests[0]));
